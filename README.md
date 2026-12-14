@@ -1,6 +1,6 @@
 # Samantha AI Companion MVP
 
-An emotionally aware AI companion MVP inspired by a warm personal operating-system assistant. Samantha supports natural chat, long-term memory, emotion-aware responses, conversation modes, multi-provider fallback, user accounts, a database-backed chat history, and production-oriented safety controls.
+Samantha AI Companion MVP is a chat prototype for ongoing conversations. Users can switch conversation modes, revisit saved chats, and edit or delete long-term memories. The recommended model route tries Gemini before Codex. If both providers are unavailable, the app can generate a grounded reply from memory and rules.
 
 Samantha is not a fake human, therapist, girlfriend, boyfriend, or emergency service. The product is designed to feel warm and continuous while keeping healthy boundaries.
 
@@ -242,3 +242,4 @@ BODY_LIMIT_BYTES=65536
 ## Git
 
 `.env.local` and logs are ignored by `.gitignore`.
+
