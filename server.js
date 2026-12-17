@@ -214,6 +214,7 @@ function corsHeaders(req) {
 function sendJson(req, res, status, data) {
   res.writeHead(status, securityHeaders({
     ...corsHeaders(req),
+    "Cache-Control": "no-store",
     "Content-Type": "application/json; charset=utf-8"
   }));
   res.end(JSON.stringify(data, null, IS_PROD ? 0 : 2));
@@ -267,6 +268,7 @@ async function initDb() {
       salt text not null,
       created_at timestamptz not null default now()
     );
+    alter table users add column if not exists memory_reset_at timestamptz;
     create table if not exists sessions (
       token_hash text primary key,
       user_id text not null references users(id) on delete cascade,
@@ -946,10 +948,40 @@ function memoryRelevanceScore(memory, conversation, emotionState) {
   return overlap * 9 + typeBoost + importance + recency;
 }
 
+function usableMemory(item) {
+  return item.content && item.status === "active" && (!item.expires_at || new Date(item.expires_at).getTime() > Date.now());
+}
+
+// Do not replay earlier messages or summaries after a correction. Older installations
+// may already have muted records, and expiry can happen without a write.
+async function memoryCutoff(userId) {
+  const result = await queryDb(`
+    select greatest(memory_reset_at,
+      (select max(updated_at) from memories where user_id = $1 and status <> 'active'),
+      (select max(expires_at) from memories where user_id = $1 and expires_at <= now())
+    ) as cutoff from users where id = $1
+  `, [userId]);
+  if (result) return new Date(result.rows[0]?.cutoff || 0).getTime();
+  const db = readLocalDb();
+  const user = db.users.find(item => item.id === userId);
+  let cutoff = Date.parse(user?.memory_reset_at) || 0;
+  for (const item of db.memories) {
+    if (item.user_id !== userId) continue;
+    if (item.status && item.status !== "active") cutoff = Math.max(cutoff, Date.parse(item.updated_at || item.created_at) || 0);
+    const expiry = Date.parse(item.expires_at);
+    if (expiry <= Date.now()) cutoff = Math.max(cutoff, expiry);
+  }
+  return cutoff;
+}
+
+function resetLocalContext(db, userId, timestamp) {
+  db.users.find(user => user.id === userId).memory_reset_at = timestamp;
+}
+
 function selectMemoryContext(memories, conversation, emotionState) {
   const active = (memories || [])
     .map(normalizeMemoryRow)
-    .filter(item => item.content && item.status === "active" && (!item.expires_at || new Date(item.expires_at).getTime() > Date.now()));
+    .filter(usableMemory);
   const byType = type => active
     .filter(item => item.memory_type === type)
     .sort((a, b) => {
@@ -1133,14 +1165,15 @@ async function upsertProfile(userId, profile) {
   return next;
 }
 
-async function getMemories(userId, limit = 30) {
+async function getMemories(userId, limit = 30, activeOnly = false) {
   await ensureDb();
-  const result = await queryDb("select * from memories where user_id = $1 and coalesce(status, 'active') <> 'deleted' order by importance_score desc, created_at desc limit $2", [userId, limit]);
+  const result = await queryDb("select * from memories where user_id = $1 and coalesce(status, 'active') <> 'deleted' and (not $3::boolean or (status = 'active' and (expires_at is null or expires_at > now()))) order by importance_score desc, created_at desc limit $2", [userId, limit, activeOnly]);
   if (result) return result.rows.map(normalizeMemoryRow);
   const db = readLocalDb();
   return db.memories
     .filter(item => item.user_id === userId && item.status !== "deleted")
     .map(normalizeMemoryRow)
+    .filter(item => !activeOnly || usableMemory(item))
     .sort((a, b) => (Number(b.importance_score || 0) - Number(a.importance_score || 0)) || String(b.created_at).localeCompare(String(a.created_at)))
     .slice(0, limit);
 }
@@ -1183,23 +1216,6 @@ async function addMemory(userId, content, options = {}) {
   db.memories.push(item);
   writeLocalDb(db);
   return item;
-}
-
-async function replaceMemories(userId, items) {
-  await ensureDb();
-  const memories = Array.isArray(items)
-    ? items.map(item => typeof item === "string" ? memoryFromContent(userId, item) : memoryFromContent(userId, item?.content, item || {})).filter(item => item.content).slice(0, 30)
-    : [];
-  const result = await queryDb("delete from memories where user_id = $1", [userId]);
-  if (result) {
-    for (const item of memories) await addMemory(userId, item.content, item);
-    return getMemories(userId);
-  }
-  const db = readLocalDb();
-  db.memories = db.memories.filter(item => item.user_id !== userId);
-  for (const item of memories) db.memories.push(item);
-  writeLocalDb(db);
-  return getMemories(userId);
 }
 
 async function mergeMemories(userId, items, limit = 30, options = {}) {
@@ -1246,18 +1262,22 @@ async function updateMemoryRecord(userId, id, patch = {}) {
   const importanceScore = patch.importance_score == null ? null : Math.max(1, Math.min(100, clampInteger(patch.importance_score, 50)));
   const confidenceScore = patch.confidence_score == null ? null : Math.max(1, Math.min(100, clampInteger(patch.confidence_score, 70)));
   const result = await queryDb(`
-    update memories
-    set content = coalesce(nullif($1, ''), content),
-        memory_type = coalesce(nullif($2, ''), memory_type),
-        importance_score = coalesce($3, importance_score),
-        confidence_score = coalesce($4, confidence_score),
-        is_user_editable = coalesce($5, is_user_editable),
-        expires_at = coalesce($6, expires_at),
-        metadata = metadata || $7::jsonb,
-        status = coalesce(nullif($8, ''), status),
-        updated_at = now()
-    where user_id = $9 and id = $10
-    returning *
+    with changed as (
+      update memories
+      set content = coalesce(nullif($1, ''), content),
+          memory_type = coalesce(nullif($2, ''), memory_type),
+          importance_score = coalesce($3, importance_score),
+          confidence_score = coalesce($4, confidence_score),
+          is_user_editable = coalesce($5, is_user_editable),
+          expires_at = coalesce($6, expires_at),
+          metadata = metadata || $7::jsonb,
+          status = coalesce(nullif($8, ''), status),
+          updated_at = now()
+      where user_id = $9 and id = $10 and status <> 'deleted'
+      returning *
+    ), reset_context as (
+      update users set memory_reset_at = now() where id in (select user_id from changed)
+    ) select * from changed
   `, [
     content,
     memoryType,
@@ -1276,7 +1296,7 @@ async function updateMemoryRecord(userId, id, patch = {}) {
   }
   const db = readLocalDb();
   const row = (db.memories || []).find(item => item.user_id === userId && item.id === memoryId);
-  if (!row) throw new Error("Memory not found");
+  if (!row || row.status === "deleted") throw new Error("Memory not found");
   Object.assign(row, {
     ...(content ? { content } : {}),
     ...(memoryType ? { memory_type: memoryType } : {}),
@@ -1288,6 +1308,7 @@ async function updateMemoryRecord(userId, id, patch = {}) {
     ...(status ? { status } : {}),
     updated_at: new Date().toISOString()
   });
+  resetLocalContext(db, userId, row.updated_at);
   writeLocalDb(db);
   return normalizeMemoryRow(row);
 }
@@ -1298,7 +1319,11 @@ async function markMemoryStatus(userId, id, status, metadata = {}) {
 
 async function clearUserMemories(userId) {
   await ensureDb();
-  const result = await queryDb("update memories set status = 'deleted', updated_at = now() where user_id = $1", [userId]);
+  const result = await queryDb(`
+    with cleared as (
+      update memories set status = 'deleted', updated_at = now() where user_id = $1
+    ) update users set memory_reset_at = now() where id = $1
+  `, [userId]);
   if (result) return [];
   const db = readLocalDb();
   const nowIso = new Date().toISOString();
@@ -1308,6 +1333,7 @@ async function clearUserMemories(userId) {
       item.updated_at = nowIso;
     }
   }
+  resetLocalContext(db, userId, nowIso);
   writeLocalDb(db);
   return [];
 }
@@ -1349,12 +1375,12 @@ function normalizeBrainRow(row, userId) {
   };
 }
 
-async function getSamanthaBrain(userId) {
+async function getSamanthaBrain(userId, cutoff) {
   await ensureDb();
+  const since = cutoff ?? await memoryCutoff(userId);
   const result = await queryDb("select * from samantha_brains where user_id = $1", [userId]);
-  if (result) return normalizeBrainRow(result.rows[0], userId);
-  const db = readLocalDb();
-  return normalizeBrainRow((db.samantha_brains || []).find(item => item.user_id === userId), userId);
+  const row = result ? result.rows[0] : readLocalDb().samantha_brains.find(item => item.user_id === userId);
+  return normalizeBrainRow(row && new Date(row.updated_at).getTime() > since ? row : null, userId);
 }
 
 async function saveSamanthaBrain(userId, brain) {
@@ -1673,7 +1699,7 @@ async function handleAuth(req, res, pathname) {
       const user = await getAuthUser(req);
       if (!user) return sendJson(req, res, 200, { user: null });
       const profile = await getProfile(user.id);
-      const memories = await getMemories(user.id);
+      const memories = await getMemories(user.id, 30, true);
       const messages = await getMessages(user.id, 220);
       const relationships = await getCharacterRelationships(user.id);
       const samanthaBrain = await getSamanthaBrain(user.id);
@@ -1714,7 +1740,7 @@ async function handleAuth(req, res, pathname) {
       }
       const token = await createSession(user.id);
       setSessionCookie(req, res, token);
-      const memories = await getMemories(user.id);
+      const memories = await getMemories(user.id, 30, true);
       return sendJson(req, res, 200, { user: publicUser(user), profile: await getProfile(user.id), relationships: await getCharacterRelationships(user.id), samantha_brain: await getSamanthaBrain(user.id), memories: memories.map(item => item.content), memory_objects: memories.map(publicMemory), messages: await getMessages(user.id, 220) });
     }
 
@@ -1729,15 +1755,15 @@ async function handleAuth(req, res, pathname) {
       if (!user) return sendJson(req, res, 401, { error: "Login required" });
       const body = JSON.parse(await readBody(req) || "{}");
       const profile = await upsertProfile(user.id, body.profile || body);
-      if (Array.isArray(body.memories)) await replaceMemories(user.id, body.memories);
-      const memories = await getMemories(user.id);
+      const memories = await getMemories(user.id, 30, true);
       return sendJson(req, res, 200, { profile, memories: memories.map(item => item.content), memory_objects: memories.map(publicMemory) });
     }
 
     if (pathname === "/api/user/memories" && req.method === "GET") {
       const user = await getAuthUser(req);
       if (!user) return sendJson(req, res, 401, { error: "Login required" });
-      return sendJson(req, res, 200, { memories: (await getMemories(user.id, 120)).map(publicMemory) });
+      const activeOnly = new URL(req.url, "http://localhost").searchParams.get("active") === "1";
+      return sendJson(req, res, 200, { memories: (await getMemories(user.id, activeOnly ? 30 : 120, activeOnly)).map(publicMemory) });
     }
 
     if (pathname === "/api/user/memories/export" && req.method === "GET") {
@@ -1765,10 +1791,19 @@ async function handleAuth(req, res, pathname) {
         await markMemoryStatus(user.id, body.id, "incorrect", { user_action: "incorrect" });
       } else if (action === "do_not_mention") {
         await markMemoryStatus(user.id, body.id, "muted", { do_not_mention: true, user_action: "do_not_mention" });
+      } else if (action === "restore") {
+        await markMemoryStatus(user.id, body.id, "active", { do_not_mention: false, user_action: "restore" });
       } else if (action === "update") {
-        await updateMemoryRecord(user.id, body.id, body.memory || body);
+        const patch = body.memory || body;
+        if (!cleanText(patch.content, 300)) throw new Error("請輸入記憶內容。");
+        await updateMemoryRecord(user.id, body.id, { content: patch.content, memory_type: patch.memory_type });
+      } else if (action === "create") {
+        const memory = body.memory || body;
+        const content = cleanText(memory.content, 300);
+        if (!content) throw new Error("請輸入記憶內容。");
+        await addMemory(user.id, content, { memory_type: memory.memory_type, expires_at: memory.expires_at });
       } else {
-        await addMemory(user.id, body.content || body.memory?.content, body.memory || body);
+        throw new Error("未知的記憶操作。");
       }
       return sendJson(req, res, 200, { memories: (await getMemories(user.id, 120)).map(publicMemory) });
     }
@@ -2380,6 +2415,7 @@ function buildCompanionPolicyPreamble(conversation) {
   return [
     "Internal companion plan: use conversation.response_plan as private guidance only. Never reveal the plan, scores, labels, or memory categories to the user.",
     "Dialogue loop rule: first satisfy response_plan.dialogue_contract. If the user asks a factual question, answer the fact before emotional warmth. If the user asks what you remember, recall the relevant detail before asking anything new. If the user corrects you, repair the misunderstanding first.",
+    "If a preference or event is missing from this context, acknowledge uncertainty. Never claim that a default preference is remembered.",
     "Memory rule: use memory like a careful friend. Mention at most one relevant detail unless the user asks what you remember. Do not force memories into every reply.",
     "Voice-ready rule: if input_channel, output_channel, or voice_mode is voice/true, answer like a short phone voice message: relaxed, specific, lightly warm, and easy to hear. Default to 1-2 short sentences. Avoid markdown, code blocks, lists, customer-service phrasing, therapy-template phrasing, and essay-like completeness unless explicitly requested.",
     `Response plan JSON: ${JSON.stringify(conversation.response_plan || {}, null, 2)}`,
@@ -2729,30 +2765,19 @@ function buildRelationshipPolicy(conversation) {
   ].filter(Boolean).join("\n");
 }
 
-async function hydrateConversationForUser(userId, conversation) {
+async function hydrateConversationForUser(userId, conversation, cutoff) {
   const profile = await getProfile(userId);
   const requestedProfile = conversation?.lover_profile || {};
   const characterKey = normalizeCharacterKey(requestedProfile.character_key || "samantha");
   const relationship = await getCharacterRelationship(userId, characterKey);
-  const brain = await getSamanthaBrain(userId);
-  const storedMemories = await getMemories(userId, 80);
+  const brain = await getSamanthaBrain(userId, cutoff);
+  const storedMemories = await getMemories(userId, 80, true);
   const storedMessages = await getMessages(userId, 20, characterKey);
-  const memorySeen = new Set();
-  const mergedMemories = [];
-  for (const item of [...storedMemories.map(memory => memory.content), ...(conversation.long_term_memory || [])]) {
-    const text = cleanText(item, 300);
-    const key = normalizeMemoryText(text);
-    if (!text || memorySeen.has(key)) continue;
-    memorySeen.add(key);
-    mergedMemories.push(text);
-  }
   const emotionState = conversation.emotion_state || analyzeUserEmotion(conversation.user_input);
-  const structuredClientMemories = (conversation.long_term_memory || [])
-    .map(item => typeof item === "string" ? memoryFromContent(userId, item, { metadata: { source: "client_payload" } }) : memoryFromContent(userId, item?.content, item || {}))
-    .filter(item => item.content);
-  const memoryContext = selectMemoryContext([...storedMemories, ...structuredClientMemories], conversation, emotionState);
+  const memoryContext = selectMemoryContext(storedMemories, conversation, emotionState);
   await touchMemoryUse(userId, memoryContext.selected_memory_ids);
   const storedRecent = storedMessages
+    .filter(message => new Date(message.created_at).getTime() > cutoff)
     .filter(message => message.role === "user" || message.role === "lover" || message.role === "assistant")
     .slice(-8)
     .map(message => ({
@@ -2760,16 +2785,6 @@ async function hydrateConversationForUser(userId, conversation) {
       content: cleanText(message.content, 800)
     }))
     .filter(message => message.content);
-  const clientRecent = Array.isArray(conversation.recent_conversation)
-    ? conversation.recent_conversation.slice(-8).map(message => ({
-        role: messageToPromptRole(message.role),
-        content: cleanText(message.content || message.text || "", 800)
-      })).filter(message => message.content)
-    : [];
-  const summaryParts = [
-    cleanText(conversation.conversation_summary || "", 900),
-    cleanText(brain.summary || "", 600)
-  ].filter(Boolean);
   return {
     ...conversation,
     emotion_state: emotionState,
@@ -2792,7 +2807,7 @@ async function hydrateConversationForUser(userId, conversation) {
       conversation_count: relationship.conversation_count,
       last_emotion: relationship.last_emotion
     },
-    long_term_memory: (memoryContext.selected_memories || []).map(item => item.content).concat(mergedMemories).filter((item, index, arr) => arr.findIndex(other => normalizeMemoryText(other) === normalizeMemoryText(item)) === index).slice(0, 30),
+    long_term_memory: [...new Set([...memoryContext.selected_memories, ...storedMemories].map(item => item.content))].slice(0, 30),
     memory_context: {
       stable_profile: memoryContext.stable_profile,
       preferences: memoryContext.preferences,
@@ -2814,8 +2829,8 @@ async function hydrateConversationForUser(userId, conversation) {
     lookup_query: conversation.lookup_query || "",
     news_query: conversation.news_query || "",
     web_facts: Array.isArray(conversation.web_facts) ? conversation.web_facts.slice(0, 3) : [],
-    conversation_summary: summaryParts.join("；").slice(0, 1200),
-    recent_conversation: [...storedRecent, ...clientRecent].slice(-10)
+    conversation_summary: cleanText(brain.summary, 600),
+    recent_conversation: storedRecent
   };
 }
 
@@ -3286,15 +3301,14 @@ function memoryRecallReply(conversation, input, userName) {
     : [];
   const recallBank = [...recentRaw, ...memories];
   if (/回答方式|喜歡.*回答|比較喜歡.*哪種|比較喜歡.*回答|偏好/.test(input)) {
-    const preference = [...recallBank].reverse().find(text => /偏好|不喜歡|希望|比較喜歡|容易被太多步驟嚇到|不要一直追問|先被理解|一點點幽默/.test(text));
-    if (preference) {
-      const cleaned = cleanText(preference
-        .replace(/^使用者偏好[:：]?/u, "")
-        .replace(/^使用者希望[:：]?/u, "")
-        .replace(/^使用者/u, "你"), 120);
-      const detail = cleaned ? `我記得你說過「${cleaned}」，` : "";
-      return `${userName}，記得，${detail}所以我會先短一點、貼近你當下的意思，再慢慢整理；不要一直追問，也不要一下丟太多步驟。`;
-    }
+    const preference = conversation.memory_context?.preferences?.[0] ||
+      [...memories, ...recentRaw.reverse()].find(text =>
+        !/記得|哪種|哪一種|什麼|[?？]/.test(text) &&
+        /偏好|不喜歡|喜歡|希望|容易被太多步驟嚇到|不要一直追問|先被理解|一點點幽默/.test(text)
+      );
+    if (!preference) return `${userName}，我目前沒有足夠的資訊能確定你喜歡哪種回答方式。`;
+    const detail = cleanText(preference.replace(/^使用者偏好[:：]?/u, "").replace(/^使用者/u, "你"), 120);
+    return `${userName}，我記得你說過「${detail}」。`;
   }
   if (/接回.*情緒|剛剛.*情緒|那個情緒/.test(input)) {
     const emotionMoment = [...recallBank].reverse().find(text => /怕|焦慮|累|煩|堵|生氣|嚇到|壓力|分開|分心|心情|做得很爛/.test(text));
@@ -3454,6 +3468,12 @@ function fallbackReplyFor(conversation, safety) {
   if (/第一次.*跟你講話|今天第一次.*講話|你會怎麼陪我|怎麼陪我聊|你會怎麼陪我聊/.test(input)) {
     return `${userName}，你好。第一次不用急著選功能，也不用把自己介紹得很完整；你丟一句現在最真實的話，我會先聽懂，再陪你慢慢接下去。`;
   }
+  if (/明天.*(工作|上班|面對)/.test(input) && /焦慮|擔心|怎麼辦/.test(input)) {
+    if (/只想|先聽|不要.*(建議|方法|步驟)/.test(input)) {
+      return `${userName}，一想到明天還要上班，連今晚都很難放鬆。你慢慢說，我先聽。`;
+    }
+    return `${userName}，想到明天還要工作，今晚很難放鬆吧。先在手機寫下一件明早到公司就能做的小事，例如「打開進度表，圈出最急的那一項」。寫完就可以先休息了。`;
+  }
   if (/工作做不好|覺得很焦慮|我現在很焦慮|焦慮怎麼辦/.test(input)) {
     return `${userName}，這聽起來不是你不夠好，而是壓力把聲音放得太大了。先不用一次處理全部，我陪你把事情縮小到一個能呼吸的小步驟。`;
   }
@@ -3489,9 +3509,6 @@ function fallbackReplyFor(conversation, safety) {
   }
   if (/AIEXPO|AI\s*Expo/i.test(input) && /Samantha AI companion|Samantha/i.test(input) && /心情/.test(input)) {
     return `${userName}，短短講：AIEXPO 像是在看外面的 AI 世界怎麼展示自己，Samantha AI companion 是你想做出一個更貼近人的陪伴，而你的心情大概站在兩者中間：想把它做聰明，也想讓它有溫度。剛跟朋友分開的那點餘波，也可以先留著。`;
-  }
-  if (/明天.*工作|可是明天|明天還要/.test(input) && /焦慮|擔心|怎麼辦/.test(input)) {
-    return `${userName}，明天還在那裡，但今晚不用先把整個明天扛起來。先做一小步：寫下明天第一件要面對的事，旁邊補一句「最低限度也算過關」的版本。`;
   }
   if (/只問我一個問題|陪我收斂|收斂一下/.test(input)) {
     return `${userName}，好，我只問一個：現在最需要被收小的是工作、心情，還是某個你一直卡住的句子？`;
@@ -4249,13 +4266,6 @@ function localPolishGroundedResult(groundedResult, conversation) {
       `${userName}，那今天先不用把「煩」講成一份報告。我在這裡陪你把那團東西放低一點，等它沒那麼吵了，我們再慢慢看它是什麼。`,
       `${userName}，我聽到的是「今天有點煩」，不是一份需要我貼標籤的資料。先讓它煩一下也沒關係，我陪你把空間留出來，不急著修理你。`,
       `${userName}，好，今天就先不要整理成大道理。你丟什麼我就先接住什麼；如果你只是想慢慢講，我也可以陪你把話放鬆一點。`
-    ]);
-  } else if (/回答方式|喜歡.*回答|比較喜歡.*哪種|比較喜歡.*回答|偏好/.test(input)) {
-    const preference = cleanText(groundedResult.reply.match(/「([^」]{2,100})」/u)?.[1] || "回答短一點、先貼近你當下的意思", 100);
-    reply = pickVariant([
-      `${userName}，記得。你比較喜歡我短一點、先貼近你現在的意思；我也記得「${preference}」，所以我不會一下丟太多步驟給你。`,
-      `${userName}，有記得：你喜歡我先講重點，不要一直追問，也不要把話變成一整套流程。「${preference}」這件事我會放在前面。`,
-      `${userName}，記得，你要的不是一大串分析，而是先被聽懂、再慢慢整理。我會照著「${preference}」這個方向回你。`
     ]);
   } else if (/接回.*情緒|剛剛.*情緒|那個情緒/.test(input)) {
     const quickConstraint = /手機快沒電/.test(input) ? "手機快沒電，我短短接：" : "";
@@ -6080,15 +6090,22 @@ async function handleChat(req, res) {
   try {
     const body = await readBody(req);
     const payload = JSON.parse(body || "{}");
-    const conversation = extractConversation(payload);
-    validatePayload(payload, conversation);
+    const user = await getAuthUser(req);
+    const incoming = extractConversation(payload);
+    validatePayload(payload, incoming);
+    // Signed-in clients may have stale data from another tab. Accept only this turn.
+    const conversation = user ? {
+      user_input: incoming.user_input, lover_profile: incoming.lover_profile, intimacy: incoming.intimacy,
+      input_channel: incoming.input_channel, output_channel: incoming.output_channel,
+      voice_mode: incoming.voice_mode, voice_session: incoming.voice_session, output_contract: incoming.output_contract
+    } : incoming;
     const explicitPreferredName = extractPreferredUserNameFromText(conversation.user_input);
     if (explicitPreferredName) {
       conversation.lover_profile ||= {};
       conversation.lover_profile.user_name = explicitPreferredName;
     }
     const { emotionState, situationState } = await enrichConversationContext(conversation);
-    const user = await getAuthUser(req);
+    const cutoff = user ? await memoryCutoff(user.id) : 0;
     let effectivePayload = payload;
     let effectiveConversation = conversation;
     let persistedUserMessage = null;
@@ -6101,8 +6118,7 @@ async function handleChat(req, res) {
         companion_mode: loverProfile.companion_mode,
         intimacy: conversation.intimacy
       });
-      if (Array.isArray(conversation.long_term_memory)) await mergeMemories(user.id, conversation.long_term_memory);
-      effectiveConversation = await hydrateConversationForUser(user.id, conversation);
+      effectiveConversation = await hydrateConversationForUser(user.id, conversation, cutoff);
       effectiveConversation.response_plan = buildResponsePlan(effectiveConversation, effectiveConversation.emotion_state || emotionState);
       effectiveConversation.emotional_continuity_summary = buildEmotionalContinuitySummary(effectiveConversation, effectiveConversation.emotion_state || emotionState, effectiveConversation.memory_context || {});
       effectivePayload = replaceConversationInPayload(payload, effectiveConversation);
@@ -6124,9 +6140,13 @@ async function handleChat(req, res) {
       effectivePayload = replaceConversationInPayload(payload, effectiveConversation);
     }
     const routeOptions = chatRouteOptionsFromPayload(payload, user);
+    if (user) routeOptions.skipCache = true;
     const routed = await routeProviders(effectivePayload, effectiveConversation, routeOptions);
     const response = { ...routed.result };
     if (user) {
+      if (cutoff !== await memoryCutoff(user.id)) {
+        return sendJson(req, res, 409, { error: "記憶已變更，已捨棄舊回覆，請重新送出。" });
+      }
       await addMessage(user.id, "lover", routed.result.reply, {
         safety: routed.result.safety,
         emotion: routed.result.emotion,
@@ -6139,6 +6159,7 @@ async function handleChat(req, res) {
         ...tokenMetaFromRoute(routed)
       });
       await mergeMemories(user.id, routed.result.memory_patch || [], 30, { source_message_id: persistedUserMessage?.id || null, metadata: { source: "model_memory_patch" } });
+      response.active_memories = (await getMemories(user.id, 30, true)).map(item => item.content);
       response.samantha_brain = await updateSamanthaBrain(user.id, effectiveConversation, emotionState, routed.result);
       const characterKey = normalizeCharacterKey(effectiveConversation?.lover_profile?.character_key || "samantha");
       const relationship = await updateCharacterRelationship(user.id, characterKey, "Samantha", emotionState, routed.result);
@@ -6232,15 +6253,20 @@ function handleProviderStatus(req, res) {
   });
 }
 
+const publicFiles = new Set([
+  "/index.html", "/memories.html", "/admin.html", "/privacy.html", "/terms.html", "/safety.html",
+  "/voice-utils.js", "/cloud-lover-avatar.png", "/cheng-avatar.png", "/ji-avatar.png"
+]);
+
 function serveFile(req, res) {
   const url = new URL(req.url, `http://localhost:${PORT}`);
-  const pathname = url.pathname === "/" ? "/index.html" : decodeURIComponent(url.pathname);
-  const resolved = path.normalize(path.join(ROOT, pathname));
-  if (!resolved.startsWith(ROOT)) {
-    res.writeHead(403, securityHeaders());
-    res.end("Forbidden");
+  const pathname = url.pathname === "/" ? "/index.html" : url.pathname;
+  if (!publicFiles.has(pathname)) {
+    res.writeHead(404, securityHeaders());
+    res.end("Not found");
     return;
   }
+  const resolved = path.join(ROOT, pathname);
   fs.readFile(resolved, (error, data) => {
     if (error) {
       res.writeHead(404, securityHeaders());
@@ -6262,6 +6288,9 @@ const server = http.createServer((req, res) => {
   return serveFile(req, res);
 });
 
-server.listen(PORT, () => {
-  console.log(`Cloud Lover running on http://localhost:${PORT}`);
-});
+module.exports = server;
+if (require.main === module) {
+  server.listen(PORT, () => {
+    console.log(`Cloud Lover running on http://localhost:${PORT}`);
+  });
+}

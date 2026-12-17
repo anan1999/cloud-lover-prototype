@@ -110,7 +110,7 @@
     <header>
       <div>
         <h1>Samantha Memory</h1>
-        <p>管理 Samantha 可以使用的長期記憶。她應該記得重要的事，也要讓你能改、刪、或要求不要再提。</p>
+        <p>標錯或選「不要再提」會停用這筆記憶，仍可在此查看。編輯或停用記憶後，先前的聊天保留在畫面上，新回覆會從更新後的記憶重新開始。</p>
       </div>
       <a href="/">回聊天</a>
     </header>
@@ -168,6 +168,8 @@
       $("#status").textContent = text || "";
     }
 
+    const statusLabel = { active: "使用中", muted: "不再提及", incorrect: "已標錯" };
+
     function render(memories) {
       $("#list").innerHTML = memories.map(item => `
         <article class="memory">
@@ -175,15 +177,17 @@
             <textarea data-content="${item.id}" rows="3">${escapeHtml(item.content)}</textarea>
             <div class="meta">
               <span class="pill">${escapeHtml(typeLabel[item.memory_type] || item.memory_type)}</span>
-              <span>importance ${Number(item.importance_score || 0)}</span>
-              <span>confidence ${Number(item.confidence_score || 0)}</span>
-              <span>${escapeHtml(item.status || "active")}</span>
+              <span>重要度 ${Number(item.importance_score || 0)}</span>
+              <span>可信度 ${Number(item.confidence_score || 0)}</span>
+              <span>${item.expires_at && Date.parse(item.expires_at) <= Date.now() ? "已到期" : escapeHtml(statusLabel[item.status] || item.status)}</span>
             </div>
           </div>
           <div class="actions">
             <button data-action="update" data-id="${item.id}">儲存</button>
-            <button data-action="incorrect" data-id="${item.id}">標錯</button>
-            <button data-action="do_not_mention" data-id="${item.id}">不要再提</button>
+            ${item.status === "muted" || item.status === "incorrect"
+              ? `<button data-action="restore" data-id="${item.id}">重新啟用</button>`
+              : `<button data-action="incorrect" data-id="${item.id}">標錯</button>
+                 <button data-action="do_not_mention" data-id="${item.id}">不要再提</button>`}
             <button class="danger" data-action="delete" data-id="${item.id}">刪除</button>
           </div>
         </article>
@@ -204,7 +208,7 @@
     async function mutate(body) {
       const data = await api("/api/user/memories", { method: "POST", body: JSON.stringify(body) });
       render(data.memories || []);
-      setStatus("已更新。");
+      setStatus("已更新。新的對話會套用這次變更。");
     }
 
     $("#addBtn").addEventListener("click", () => {
@@ -235,6 +239,7 @@
       if (!button) return;
       const id = button.dataset.id;
       const action = button.dataset.action;
+      if (action === "restore" && !confirm("重新允許 Samantha 在回覆中引用這筆已儲存的記憶？")) return;
       const content = document.querySelector(`[data-content="${id}"]`)?.value || "";
       mutate(action === "update" ? { action, id, content } : { action, id }).catch(error => setStatus(error.message));
     });

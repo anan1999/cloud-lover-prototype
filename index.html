@@ -279,6 +279,10 @@
     .link-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
     .link-row a { color: var(--teal); font-size: 13px; text-decoration: none; }
     .link-row a:hover { text-decoration: underline; }
+    .memory-preview { margin-top: 12px; font-size: 13px; overflow-wrap: anywhere; }
+    .memory-preview summary { cursor: pointer; }
+    .memory-preview .memory-list { margin-top: 8px; max-height: 36vh; overflow: auto; }
+    .memory-preview .memory-list:empty::after { content: "目前沒有使用中的記憶。"; }
     .payload {
       width: 100%;
       min-height: 190px;
@@ -474,6 +478,14 @@
             </div>
           </div>
           <div class="auth-status" id="authStatus">登入後會保存設定、記憶和聊天紀錄。</div>
+          <div class="link-row">
+            <a id="manageMemories" class="hidden" href="/memories.html" target="_blank" rel="noreferrer">管理長期記憶 ↗</a>
+            <a href="/privacy.html" target="_blank" rel="noreferrer">隱私說明</a>
+          </div>
+          <details class="memory-preview">
+            <summary>記憶摘要</summary>
+            <div class="memory-list" id="memoryList"></div>
+          </details>
         </section>
 
         <div class="mode-row">
@@ -518,13 +530,9 @@
             <input id="userName" value="你" maxlength="10">
           </div>
 
-          <h3>記憶摘要</h3>
-          <div class="memory-list" id="memoryList"></div>
-
           <h3>產品邊界</h3>
           <p class="danger-note">Samantha 不是真人、戀人或治療師。當使用者提到自傷、危機或過度依賴時，系統會改用安全回應，鼓勵聯絡可信任的人與專業資源。</p>
           <div class="link-row">
-            <a href="/privacy.html" target="_blank" rel="noreferrer">隱私</a>
             <a href="/terms.html" target="_blank" rel="noreferrer">條款</a>
             <a href="/safety.html" target="_blank" rel="noreferrer">安全</a>
           </div>
@@ -577,11 +585,7 @@
       endpoint: window.location.protocol === "file:" ? "http://127.0.0.1:8787/api/cloud-lover/chat" : `${window.location.origin}/api/cloud-lover/chat`,
       model: "gpt-5.4-mini",
       intimacy: 42,
-      memories: [
-        "希望 AI 會記得重要偏好與過去聊過的事情。",
-        "有時候需要陪伴整理情緒，不一定要立刻解決問題。",
-        "希望陪伴有健康邊界，不取代現實關係。"
-      ],
+      memories: [],
       messages: [],
       messagesByCharacter: {},
       relationships: {},
@@ -765,10 +769,10 @@
               character_key: state.characterKey,
               character_style: characterConfig[state.characterKey].style
             },
-            long_term_memory: state.memories,
+            long_term_memory: state.currentUser ? [] : state.memories,
             intimacy: state.intimacy,
-            conversation_summary: buildConversationSummary(),
-            recent_conversation: recent,
+            conversation_summary: state.currentUser ? "" : buildConversationSummary(),
+            recent_conversation: state.currentUser ? [] : recent,
             input_channel: inputChannel,
             output_channel: outputChannel,
             voice_mode: voiceMode,
@@ -890,6 +894,7 @@
 
     function applyAccountData(data) {
       state.currentUser = data.user || null;
+      document.querySelector("#manageMemories").classList.toggle("hidden", !state.currentUser);
       if (!state.currentUser) {
         dom.authTitle.textContent = "訪客模式";
         dom.authForm.classList.remove("hidden");
@@ -906,7 +911,7 @@
       state.tone = profile.tone || state.tone;
       state.companionMode = profile.companion_mode || state.companionMode;
       state.intimacy = Number.isFinite(Number(profile.intimacy)) ? Number(profile.intimacy) : state.intimacy;
-      if (Array.isArray(data.memories) && data.memories.length) state.memories = data.memories;
+      state.memories = data.memories || [];
       state.messagesByCharacter = {};
       if (Array.isArray(data.messages) && data.messages.length) {
         data.messages.forEach(item => {
@@ -957,14 +962,25 @@
     async function logout() {
       try {
         await authRequest("/api/auth/logout", {});
-      } finally {
-        state.currentUser = null;
-        dom.authTitle.textContent = "訪客模式";
-        dom.authForm.classList.remove("hidden");
-        dom.logoutBtn.classList.add("hidden");
-        dom.authStatus.textContent = "已登出。此裝置上的畫面會保留，但新訊息不會寫入帳號。";
+        cancelSpeech();
+        window.location.reload();
+      } catch (error) {
+        dom.authStatus.textContent = "登出失敗，請再試一次。";
       }
     }
+
+    async function refreshAccountMemories() {
+      const user = state.currentUser;
+      if (!user) return;
+      const { memories } = await authRequest("/api/user/memories?active=1");
+      if (user !== state.currentUser) return;
+      state.memories = memories.map(item => item.content);
+      renderAll(false);
+    }
+
+    window.addEventListener("focus", () => {
+      refreshAccountMemories().catch(error => { dom.authStatus.textContent = error.message; });
+    });
 
     function mockLLM(userText) {
       const safety = detectSafety(userText);
@@ -1035,10 +1051,12 @@
       } else {
         state.intimacy = Math.min(100, state.intimacy + delta);
       }
-      result.memory_patch.forEach(item => {
-        if (item && !state.memories.includes(item)) state.memories.unshift(item);
-      });
-      state.memories = state.memories.slice(0, 6);
+      if (!state.currentUser) {
+        result.memory_patch.forEach(item => {
+          if (item && !state.memories.includes(item)) state.memories.unshift(item);
+        });
+        state.memories = state.memories.slice(0, 6);
+      }
       if (result.profile_patch?.user_name) {
         state.userName = result.profile_patch.user_name;
         const userNameInput = document.querySelector("#userName");
@@ -1364,6 +1382,7 @@
         const raw = await callLLM(payload, trimmed);
         const result = normalizeLLMResponse(raw);
         removeTyping();
+        if (state.currentUser && Array.isArray(raw.active_memories)) state.memories = raw.active_memories;
         applyLLMResult(result);
         speakReply(result.reply);
       } catch (error) {
@@ -1490,9 +1509,20 @@
       state.model = event.target.value;
       dom.payloadPreview.textContent = JSON.stringify(buildLLMPayload("示範：我今天有點累，你可以陪我一下嗎？"), null, 2);
     });
-    document.querySelector("#memoryBtn").addEventListener("click", () => {
+    document.querySelector("#memoryBtn").addEventListener("click", async () => {
       const latestUser = [...state.messages].reverse().find(message => message.role === "user");
       const text = latestUser ? `使用者剛剛提到：${latestUser.text.slice(0, 34)}` : "使用者希望被穩定地記得與回應。";
+      if (state.currentUser) {
+        const content = window.prompt("新增長期記憶", latestUser ? text : "")?.trim();
+        if (!content) return;
+        try {
+          await authRequest("/api/user/memories", { action: "create", content });
+          await refreshAccountMemories();
+        } catch (error) {
+          pushMessage("system", "記憶更新失敗，請到管理頁確認。");
+        }
+        return;
+      }
       state.memories.unshift(text);
       state.memories = state.memories.slice(0, 6);
       renderAll();

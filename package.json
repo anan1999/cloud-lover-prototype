@@ -1,6 +1,6 @@
 {
   "name": "cloud-lover-prototype",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Cloud Lover AI companion prototype with multi-provider fallback.",
   "main": "server.js",
@@ -8,6 +8,7 @@
     "start": "node server.js",
     "dev": "node server.js",
     "check": "node --check server.js",
+    "test:memory": "node --test scripts/memory.test.js",
     "voice:smoke": "node scripts/run-voice-smoke.js",
     "generate:eval-bank": "node scripts/generate-evaluation-bank.js",
     "smoke:quality": "node scripts/run-quality-smoke.js",
