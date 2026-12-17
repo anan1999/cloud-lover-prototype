@@ -70,9 +70,9 @@
       inset: 0;
       display: flex;
       flex-direction: column;
-      justify-content: center;
-      gap: 18px;
-      padding: 28px;
+      justify-content: flex-start;
+      gap: 12px;
+      padding: 22px 18px;
       background:
         linear-gradient(145deg, rgba(255, 147, 109, .14), transparent 34%),
         linear-gradient(315deg, rgba(74, 220, 206, .14), transparent 38%),
@@ -338,6 +338,27 @@
     }
     .auth-status { min-height: 18px; color: var(--muted); font-size: 13px; line-height: 1.4; }
 
+    .quick #checkinBtn { color: var(--teal); border-color: rgba(62,212,199,.45); }
+    #checkinDialog {
+      width: min(460px, calc(100vw - 24px)); max-height: 88dvh; padding: 22px;
+      color: var(--text); background: #172124; border: 1px solid #385052;
+      border-radius: 14px; box-shadow: var(--shadow); color-scheme: dark;
+    }
+    #checkinDialog::backdrop { background: rgba(4,10,11,.72); }
+    #checkinDialog header { display: flex; justify-content: space-between; align-items: center; }
+    #checkinDialog h2 { margin: 0; font-size: 21px; }
+    #checkinDialog p, .checkin-date { margin: 6px 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+    #checkinDialog form, #checkinDialog label { display: grid; gap: 8px; min-width: 0; }
+    #checkinDialog form { gap: 14px; margin: 16px 0 6px; }
+    #checkinDialog input { min-width: 0; }
+    #checkinDialog button { font-size: 14px; }
+    #checkinDialog #checkinStatus { color: var(--teal); }
+    #checkinDialog .checkin-entry { padding: 14px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+    #checkinDialog .checkin-entry:last-child { padding-bottom: 0; }
+    .checkin-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    .checkin-actions button { padding: 0 12px; }
+    #checkinPrompt { border-left: 3px solid var(--teal); overflow-wrap: anywhere; }
+    #checkinPrompt small { color: var(--teal); display: block; margin-bottom: 6px; }
     @media (max-width: 1120px) {
       body { overflow: auto; }
       .app { height: auto; min-height: 100vh; }
@@ -346,13 +367,20 @@
       .side { grid-column: 1 / -1; height: auto; min-height: auto; }
     }
     @media (max-width: 760px) {
-      .app { grid-template-columns: 1fr; padding: 10px; }
+      .app { grid-template-columns: minmax(0, 1fr); padding: 10px; }
       .profile, .side { height: auto; min-height: auto; }
-      .chat { height: 78vh; min-height: 560px; }
-      .portrait, .portrait img { min-height: 260px; }
+      .chat { grid-row: 1; height: calc(100dvh - 20px); min-height: 630px; }
+      .composer { padding: 10px; min-width: 0; }
+      .chat { grid-template-columns: minmax(0, 1fr); }
+      .quick { flex-wrap: nowrap; overflow-x: auto; }
+      .quick button { flex: 0 0 auto; }
+      .voice-controls { gap: 6px; max-height: 130px; overflow-y: auto; }
+      .voice-controls label { min-width: 0; }
+      .voice-controls select { min-width: 0; max-width: 200px; }
+      .msg { overflow-wrap: anywhere; }
+      .portrait, .portrait img { min-height: 280px; }
       .msg { max-width: 94%; }
-      .input-row { grid-template-columns: 1fr; }
-      .send { width: 100%; }
+      .input-row { grid-template-columns: minmax(0, 1fr) auto; }
       .chat-head { align-items: flex-start; }
     }
   </style>
@@ -363,8 +391,7 @@
       <div class="portrait">
         <img src="" alt="" id="loverPortrait">
         <div class="samantha-card" aria-hidden="true">
-          <p class="samantha-kicker">A warm AI companion for daily thoughts, work, memory, and reflection.</p>
-          <p class="samantha-kicker">Not a human, not a therapist, not a romantic partner. Present, useful, and gently personal.</p>
+          <p class="samantha-kicker">有件事想留到明天再聊？<br>按「約定關心」，選個方便的時間。</p>
         </div>
         <div class="identity">
           <div class="row"><span class="status-dot"></span><span class="small">在線，準備整理你的今天</span></div>
@@ -402,6 +429,7 @@
 
       <footer class="composer">
         <div class="quick">
+          <button type="button" id="checkinBtn" aria-haspopup="dialog">約定關心</button>
           <button data-prompt="早安，今天幫我整理一下狀態。">早安</button>
           <button data-prompt="你主動開一個話題，根據你記得的我。">主動話題</button>
           <button data-prompt="我今天有點亂，幫我一起釐清。">釐清</button>
@@ -573,7 +601,31 @@
     </aside>
   </main>
 
+  <dialog id="checkinDialog" aria-labelledby="checkinHeading">
+    <header>
+      <h2 id="checkinHeading">約定關心</h2>
+      <button id="closeCheckins" class="icon-btn" type="button" aria-label="關閉">×</button>
+    </header>
+    <p>約好時間後，下次打開或切回聊天頁，Samantha 會問一次。只在這裡顯示，不會傳送通知。</p>
+    <form id="checkinForm">
+      <label>想讓我問哪件事？
+        <input id="checkinTopic" maxlength="120" required placeholder="例如：跟主管談週五的交期" autocomplete="off">
+      </label>
+      <label id="checkinWhen">什麼時候之後？（台灣時間）
+        <input id="checkinTime" type="datetime-local" required>
+      </label>
+      <label id="outcomeField" class="hidden">後來怎麼了？（選填）
+        <textarea id="checkinOutcome" maxlength="300" placeholder="例如：主管同意先交 B，A 延後一天。"></textarea>
+      </label>
+      <button class="auth-primary" id="saveCheckin" type="submit">同意到時問我</button>
+      <button class="ghost hidden" id="resetCheckin" type="button">返回新增</button>
+    </form>
+    <p id="checkinStatus" role="status"></p>
+    <div id="checkinList"></div>
+  </dialog>
+
   <script src="voice-utils.js"></script>
+  <script src="checkins.js"></script>
   <script>
     const state = {
       characterKey: "samantha",
@@ -894,6 +946,7 @@
 
     function applyAccountData(data) {
       state.currentUser = data.user || null;
+      checkins.setUser(state.currentUser);
       document.querySelector("#manageMemories").classList.toggle("hidden", !state.currentUser);
       if (!state.currentUser) {
         dom.authTitle.textContent = "訪客模式";
@@ -1539,6 +1592,7 @@
     dom.registerBtn.addEventListener("click", () => loginOrRegister("register"));
     dom.logoutBtn.addEventListener("click", logout);
 
+    const checkins = setupCheckins(authRequest, dom);
     state.messagesByCharacter[state.characterKey] = [greetingForCharacter(state.characterKey)];
     state.messages = state.messagesByCharacter[state.characterKey];
     loadVoiceSettings();

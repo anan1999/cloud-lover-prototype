@@ -11,7 +11,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "samantha-memory-"));
 const nativeFetch = global.fetch;
 let server, origin;
 before(async () => {
-  for (const file of ["server.js", "index.html", "memories.html", "voice-utils.js"]) {
+  for (const file of ["server.js", "index.html", "memories.html", "voice-utils.js", "checkins.js"]) {
     fs.copyFileSync(path.join(__dirname, "..", file), path.join(root, file));
   }
   process.env = { NODE_ENV: "development", PROVIDER_ORDER: "grounded" };
@@ -125,10 +125,108 @@ test("clearing resets inferred preferences even without a saved row", async () =
 });
 
 test("public pages load while internal files stay private", async () => {
-  for (const [url, expected] of [["/", 200], ["/memories.html", 200], ["/voice-utils.js", 200],
+  for (const [url, expected] of [["/", 200], ["/memories.html", 200], ["/voice-utils.js", 200], ["/checkins.js", 200],
     ["/server.js", 404], ["/.local-db.json", 404]]) {
     const response = await nativeFetch(origin + url, { signal: AbortSignal.timeout(5000) });
     await response.body.cancel();
     assert.equal(response.status, expected, url);
   }
+});
+
+const checkins = "/api/user/checkins";
+const topic = "跟主管談週五交期";
+const later = days => new Date(server.checkinNow() + days * 86400000).toISOString();
+const schedule = (api, name = topic, days = 1) =>
+  api(checkins, { action: "create", topic: name, due_at: later(days), consent: true });
+const change = (api, item, action, extra = {}, status = 200) =>
+  api(checkins, { action, id: item.id, revision: item.revision, ...extra }, status);
+const claim = api => api(checkins, { action: "claim" });
+function advance(t, days) {
+  const time = server.checkinNow() + days * 86400000;
+  t.mock.method(server, "checkinNow", () => time);
+}
+
+test("appointments require consent, a signed-in owner and an explicit future instant", async () => {
+  const anon = await nativeFetch(origin + checkins);
+  assert.equal(anon.status, 401);
+  const { api } = await account();
+  const request = { action: "create", topic, due_at: later(1) };
+  await api(checkins, request, 400);
+  for (const due_at of [later(-1), "invalid", "2035-04-02T08:00"]) {
+    await api(checkins, { ...request, consent: true, due_at }, 400);
+  }
+  await api(checkins, { ...request, consent: true, topic: "  " }, 400);
+  await api(checkins, { ...request, consent: true, account_id: "wrong" }, 409);
+  await api(endpoint, { content: "明天再聊", memory_type: "open_loop_memory" });
+  assert.deepEqual((await claim(api)).items, []);
+});
+
+test("next-day return after login, concurrent tabs, explicit outcome and no automatic model context", async t => {
+  const { api, login, chat } = await account();
+  const { items: [item] } = await schedule(api);
+  assert.equal(item.state, "scheduled");
+  await api(checkins, { action: "create", topic, due_at: later(3), consent: true }, 409);
+  assert.equal((await claim(api)).prompt, null);
+  advance(t, 2);
+  assert.deepEqual((await login()).memories, []);
+  const replies = await Promise.all([claim(api), claim(api)]);
+  const delivered = replies.map(r => r.prompt).filter(Boolean);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].topic, topic);
+  assert.equal((await claim(api)).prompt, null);
+  assert.doesNotMatch(JSON.stringify(await chat(question)), /週五交期/);
+  const outcome = "先交 B，A 延後一天";
+  await change(api, delivered[0], "complete", { outcome });
+  await login();
+  assert.equal((await claim(api)).prompt, null);
+  const finished = (await api(checkins)).items[0];
+  assert.equal(finished.state, "completed");
+  assert.equal(finished.outcome, outcome);
+  assert.equal((await api(endpoint + "/export")).memories[0].metadata.checkin.outcome, outcome);
+  await change(api, finished, "reschedule", { consent: true, due_at: later(1) }, 409);
+});
+
+test("reschedule invalidates stale edits and cancel is final, including across accounts", async t => {
+  const { api } = await account(), other = await account();
+  const { items: [initial] } = await schedule(api);
+  await change(other.api, initial, "cancel", {}, 409);
+  await change(api, initial, "reschedule", { due_at: later(3) }, 400);
+  const { items: [moved] } = await change(api, initial, "reschedule", { consent: true, due_at: later(3) });
+  await change(api, initial, "cancel", {}, 409);
+  advance(t, 2);
+  assert.equal((await claim(api)).prompt, null);
+  await change(api, moved, "cancel");
+  advance(t, 2);
+  assert.equal((await claim(api)).prompt, null);
+  assert.deepEqual((await claim(other.api)).items, []);
+});
+
+test("only the earliest due item is shown, and a new appointment needs fresh consent", async t => {
+  const { api } = await account();
+  await schedule(api, "晚一點的事", 3);
+  await schedule(api, "先問這件事", 1);
+  advance(t, 4);
+  const first = (await claim(api)).prompt;
+  assert.equal(first.topic, "先問這件事");
+  await change(api, first, "reschedule", { consent: true, due_at: later(2) });
+  assert.equal((await claim(api)).prompt.topic, "晚一點的事");
+  assert.equal((await claim(api)).prompt, null);
+  advance(t, 3);
+  assert.equal((await claim(api)).prompt.topic, "先問這件事");
+});
+
+test("mute, mark incorrect, delete and clear revoke appointments", async t => {
+  const { api } = await account();
+  for (const action of ["do_not_mention", "incorrect", "delete"]) {
+    const name = topic + action;
+    const item = (await schedule(api, name)).items.find(entry => entry.topic === name);
+    await api(endpoint, { action, id: item.id });
+    if (action !== "delete") await api(endpoint, { action: "restore", id: item.id });
+  }
+  advance(t, 2);
+  assert.equal((await claim(api)).prompt, null);
+  await schedule(api);
+  await api(endpoint, { action: "clear" });
+  advance(t, 2);
+  assert.deepEqual((await claim(api)).items, []);
 });

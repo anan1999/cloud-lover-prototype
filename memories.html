@@ -174,16 +174,18 @@
       $("#list").innerHTML = memories.map(item => `
         <article class="memory">
           <div>
-            <textarea data-content="${item.id}" rows="3">${escapeHtml(item.content)}</textarea>
+            ${item.metadata?.checkin ? '<p>關心約定 · 請回聊天頁的「約定關心」改期或結案</p>' : ""}
+            <textarea ${item.metadata?.checkin ? "readonly" : ""} data-content="${item.id}" rows="3">${escapeHtml(item.content)}</textarea>
             <div class="meta">
               <span class="pill">${escapeHtml(typeLabel[item.memory_type] || item.memory_type)}</span>
+              ${item.metadata?.checkin ? `<span>${({scheduled:"等待關心",asked:"已問過",completed:"已結案",cancelled:"已取消"})[item.metadata.checkin.state] || ""}</span>` : ""}
               <span>重要度 ${Number(item.importance_score || 0)}</span>
               <span>可信度 ${Number(item.confidence_score || 0)}</span>
               <span>${item.expires_at && Date.parse(item.expires_at) <= Date.now() ? "已到期" : escapeHtml(statusLabel[item.status] || item.status)}</span>
             </div>
           </div>
           <div class="actions">
-            <button data-action="update" data-id="${item.id}">儲存</button>
+            ${item.metadata?.checkin ? "" : `<button data-action="update" data-id="${item.id}">儲存</button>`}
             ${item.status === "muted" || item.status === "incorrect"
               ? `<button data-action="restore" data-id="${item.id}">重新啟用</button>`
               : `<button data-action="incorrect" data-id="${item.id}">標錯</button>
@@ -220,7 +222,7 @@
     });
     $("#refreshBtn").addEventListener("click", () => load().catch(error => setStatus(error.message)));
     $("#clearBtn").addEventListener("click", () => {
-      if (confirm("確定要清空所有 Samantha 長期記憶嗎？聊天紀錄不會被刪除。")) {
+      if (confirm("確定要清空所有長期記憶和關心約定嗎？聊天紀錄不會被刪除。")) {
         mutate({ action: "clear" }).catch(error => setStatus(error.message));
       }
     });

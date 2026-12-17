@@ -12,6 +12,17 @@ Gemini -> Codex
 
 Mock is disabled for production quality. If Gemini and Codex both fail or time out, Samantha uses a non-mock grounded fallback for safe, memory-aware, or factual scaffolding instead of pretending that an LLM succeeded.
 
+## One-time check-ins (v0.2.0)
+
+Sign in and choose **約定關心** in chat. Enter a topic and a future time in Taiwan (UTC+8), then select **同意到時問我**. The next time you open or return to a visible chat tab after that time, one due appointment can appear. Only one tab can claim each appointment. There are no background notifications or scheduled model calls.
+
+- **改期** replaces the old time. **取消關心** and **結案** stop further prompts. A completed appointment can include a short outcome.
+- **先略過** dismisses the prompt. You can still access the appointment from **約定關心**. The server marks an appointment as asked when it is claimed, so an interrupted page load may leave it in the list without showing the card.
+- **聊聊** prepares an editable chat draft. The topic and outcome enter the chat only when you send them. Ordinary open-loop memories never schedule a check-in.
+- Memory management can mute, delete, export or clear appointments. Restoring a muted appointment does not schedule another prompt.
+
+Run `npm run test:memory` with Node.js 20 or later for isolated JSON-backed integration tests, including simulated next-day visits, invalid dates, concurrent tabs, rescheduling, account isolation and revocation.
+
 ## Local Development
 
 ```powershell

@@ -949,7 +949,7 @@ function memoryRelevanceScore(memory, conversation, emotionState) {
 }
 
 function usableMemory(item) {
-  return item.content && item.status === "active" && (!item.expires_at || new Date(item.expires_at).getTime() > Date.now());
+  return item.content && !item.metadata?.checkin && item.status === "active" && (!item.expires_at || new Date(item.expires_at).getTime() > Date.now());
 }
 
 // Do not replay earlier messages or summaries after a correction. Older installations
@@ -1167,7 +1167,12 @@ async function upsertProfile(userId, profile) {
 
 async function getMemories(userId, limit = 30, activeOnly = false) {
   await ensureDb();
-  const result = await queryDb("select * from memories where user_id = $1 and coalesce(status, 'active') <> 'deleted' and (not $3::boolean or (status = 'active' and (expires_at is null or expires_at > now()))) order by importance_score desc, created_at desc limit $2", [userId, limit, activeOnly]);
+  const result = await queryDb(`
+    select * from memories where user_id = $1 and coalesce(status, 'active') <> 'deleted'
+      and (not $3::boolean or (status = 'active' and not (metadata ? 'checkin')
+        and (expires_at is null or expires_at > now())))
+    order by importance_score desc, created_at desc limit $2
+  `, [userId, limit, activeOnly]);
   if (result) return result.rows.map(normalizeMemoryRow);
   const db = readLocalDb();
   return db.memories
@@ -1190,7 +1195,10 @@ async function addMemory(userId, content, options = {}) {
     await queryDb("update memories set importance_score = $1, updated_at = now() where id = $2 and user_id = $3", [nextImportance, duplicate.id, userId]);
     return { ...duplicate, importance_score: nextImportance };
   }
-  const item = memoryFromContent(userId, text, options);
+  return insertMemory(memoryFromContent(userId, text, options));
+}
+
+async function insertMemory(item) {
   const result = await queryDb(`
     insert into memories (
       id, user_id, content, memory_type, importance_score, confidence_score,
@@ -1216,6 +1224,99 @@ async function addMemory(userId, content, options = {}) {
   db.memories.push(item);
   writeLocalDb(db);
   return item;
+}
+
+// A check-in is a private, explicit appointment, never a model-generated open loop.
+// Keep it on the memory row so deletion, export and clearing share one lifecycle.
+async function checkinsFor(userId) {
+  const result = await queryDb(`
+    select * from memories where user_id = $1 and status = 'active'
+      and metadata ? 'checkin' and (expires_at is null or expires_at > now())
+  `, [userId]);
+  const rows = result ? result.rows : readLocalDb().memories.filter(row =>
+    row.user_id === userId && row.status === "active" && row.metadata?.checkin &&
+    (!row.expires_at || Date.parse(row.expires_at) > now()));
+  return rows.map(row => ({ id: row.id, topic: row.content, ...row.metadata.checkin }))
+    .sort((a, b) => a.due_at.localeCompare(b.due_at) || a.id.localeCompare(b.id));
+}
+
+function checkinTime(value) {
+  const timestamp = typeof value === "string" && /(?:Z|[+-][0-9]{2}:[0-9]{2})$/.test(value) ? Date.parse(value) : NaN;
+  if (!Number.isFinite(timestamp) || timestamp <= server.checkinNow()) throw new Error("請選擇未來的時間。");
+  return new Date(timestamp).toISOString();
+}
+
+// Compare the revision in the write itself. Two tabs can read the same pending
+// item, but only one can transition it to asked. A stale tab cannot undo a cancel.
+async function changeCheckin(userId, item, patch) {
+  const { id, topic, ...previous } = item;
+  const next = { ...previous, ...patch, revision: uid() };
+  const result = await queryDb(`
+    update memories set metadata = jsonb_set(metadata, '{checkin}', $1::jsonb), updated_at = now()
+    where user_id = $2 and id = $3 and status = 'active'
+      and metadata->'checkin'->>'revision' = $4 and metadata->'checkin'->>'state' = $5
+      and (expires_at is null or expires_at > now())
+    returning id
+  `, [JSON.stringify(next), userId, id, previous.revision, previous.state]);
+  if (result) return result.rows.length === 1;
+  const db = readLocalDb();
+  const row = db.memories.find(m => m.user_id === userId && m.id === id && m.status === "active"
+    && m.metadata?.checkin?.revision === previous.revision && m.metadata.checkin.state === previous.state
+    && (!m.expires_at || Date.parse(m.expires_at) > now()));
+  if (!row) return false;
+  row.metadata.checkin = next;
+  row.updated_at = new Date().toISOString();
+  writeLocalDb(db);
+  return true;
+}
+
+async function handleCheckins(req, res, user) {
+  const userId = user.id;
+  const send = (status, data) => sendJson(req, res, status, data);
+  if (req.method === "POST" && !/^application\/json\b/i.test(req.headers["content-type"] || "")) {
+    return send(415, { error: "Expected JSON" });
+  }
+  const body = req.method === "POST" ? JSON.parse(await readBody(req) || "{}") : {};
+  if (body.account_id && body.account_id !== userId) return send(409, { error: "帳號已變更，請重新整理。" });
+  const items = await checkinsFor(userId);
+  if (req.method === "GET") return send(200, { items });
+  if (req.method !== "POST") return send(405, { error: "Method not allowed" });
+  const { action } = body;
+  let claimed = null;
+  const open = item => ["scheduled", "asked"].includes(item.state);
+  if (action === "claim") {
+    const due = items.find(item => item.state === "scheduled" && Date.parse(item.due_at) <= server.checkinNow());
+    if (due && await changeCheckin(userId, due, { state: "asked", asked_at: new Date(server.checkinNow()).toISOString() })) {
+      claimed = due.id;
+    }
+  } else if (action === "create") {
+    const topic = typeof body.topic === "string" ? cleanText(body.topic, 121) : "";
+    if (!topic || topic.length > 120 || body.consent !== true) return send(400, { error: "請填寫主題並同意關心。" });
+    if (items.some(item => open(item) && normalizeMemoryText(item.topic) === normalizeMemoryText(topic))) {
+      return send(409, { error: "已有這個約定，可以直接改期。" });
+    }
+    const checkin = { due_at: checkinTime(body.due_at), state: "scheduled", revision: uid(),
+      consent_at: new Date(server.checkinNow()).toISOString() };
+    await insertMemory(memoryFromContent(userId, topic, { memory_type: "open_loop_memory", metadata: { checkin } }));
+  } else {
+    const item = items.find(entry => entry.id === body.id);
+    if (!item || !open(item) || item.revision !== body.revision) {
+      return send(409, { error: "這個約定已變更，請重新開啟。" });
+    }
+    let patch;
+    if (action === "reschedule" && body.consent === true) {
+      patch = { state: "scheduled", due_at: checkinTime(body.due_at), asked_at: null, consent_at: new Date(server.checkinNow()).toISOString() };
+    } else if (action === "complete" || action === "cancel") {
+      patch = { state: action === "complete" ? "completed" : "cancelled", closed_at: new Date(server.checkinNow()).toISOString() };
+      if (action === "complete") patch.outcome = cleanText(body.outcome, 300);
+    } else {
+      return send(400, { error: "請確認約定操作。" });
+    }
+    if (!await changeCheckin(userId, item, patch)) return send(409, { error: "約定已變更，請重新開啟。" });
+  }
+  const current = await checkinsFor(userId);
+  const prompt = current.find(item => item.id === claimed && item.state === "asked");
+  return send(200, { items: current, prompt: prompt || null });
 }
 
 async function mergeMemories(userId, items, limit = 30, options = {}) {
@@ -1270,10 +1371,12 @@ async function updateMemoryRecord(userId, id, patch = {}) {
           confidence_score = coalesce($4, confidence_score),
           is_user_editable = coalesce($5, is_user_editable),
           expires_at = coalesce($6, expires_at),
-          metadata = metadata || $7::jsonb,
+          metadata = case when metadata ? 'checkin' and $8 in ('muted','incorrect','deleted')
+          then jsonb_set(metadata, '{checkin,state}', '"cancelled"'::jsonb) else metadata end || $7::jsonb,
           status = coalesce(nullif($8, ''), status),
           updated_at = now()
       where user_id = $9 and id = $10 and status <> 'deleted'
+        and (not (metadata ? 'checkin') or $8 <> '')
       returning *
     ), reset_context as (
       update users set memory_reset_at = now() where id in (select user_id from changed)
@@ -1296,7 +1399,7 @@ async function updateMemoryRecord(userId, id, patch = {}) {
   }
   const db = readLocalDb();
   const row = (db.memories || []).find(item => item.user_id === userId && item.id === memoryId);
-  if (!row || row.status === "deleted") throw new Error("Memory not found");
+  if (!row || row.status === "deleted" || (row.metadata?.checkin && !status)) throw new Error("Memory not found");
   Object.assign(row, {
     ...(content ? { content } : {}),
     ...(memoryType ? { memory_type: memoryType } : {}),
@@ -1308,6 +1411,7 @@ async function updateMemoryRecord(userId, id, patch = {}) {
     ...(status ? { status } : {}),
     updated_at: new Date().toISOString()
   });
+  if (row.metadata.checkin && ["muted", "incorrect", "deleted"].includes(status)) row.metadata.checkin.state = "cancelled";
   resetLocalContext(db, userId, row.updated_at);
   writeLocalDb(db);
   return normalizeMemoryRow(row);
@@ -1757,6 +1861,13 @@ async function handleAuth(req, res, pathname) {
       const profile = await upsertProfile(user.id, body.profile || body);
       const memories = await getMemories(user.id, 30, true);
       return sendJson(req, res, 200, { profile, memories: memories.map(item => item.content), memory_objects: memories.map(publicMemory) });
+    }
+
+    if (pathname === "/api/user/checkins") {
+      const user = await getAuthUser(req);
+      if (!user) return sendJson(req, res, 401, { error: "Login required" });
+      if (!isAllowedOrigin(req, getOrigin(req))) return sendJson(req, res, 403, { error: "Origin not allowed" });
+      return await handleCheckins(req, res, user);
     }
 
     if (pathname === "/api/user/memories" && req.method === "GET") {
@@ -6255,7 +6366,7 @@ function handleProviderStatus(req, res) {
 
 const publicFiles = new Set([
   "/index.html", "/memories.html", "/admin.html", "/privacy.html", "/terms.html", "/safety.html",
-  "/voice-utils.js", "/cloud-lover-avatar.png", "/cheng-avatar.png", "/ji-avatar.png"
+  "/voice-utils.js", "/checkins.js", "/cloud-lover-avatar.png", "/cheng-avatar.png", "/ji-avatar.png"
 ]);
 
 function serveFile(req, res) {
@@ -6288,6 +6399,8 @@ const server = http.createServer((req, res) => {
   return serveFile(req, res);
 });
 
+// A separate clock lets integration tests advance only appointments, never sessions or database timers.
+server.checkinNow = now;
 module.exports = server;
 if (require.main === module) {
   server.listen(PORT, () => {
