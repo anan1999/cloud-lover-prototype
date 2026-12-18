@@ -61,6 +61,7 @@ function setupCheckins(request, dom) {
     }
     if (dialog.open) dialog.close();
     dom.input.value = draft + (dom.input.value ? " " + dom.input.value : "");
+    dom.input.dispatchEvent(new Event("input"));
     dom.input.focus();
     dom.input.setSelectionRange(dom.input.value.length, dom.input.value.length);
     dismiss();
@@ -148,6 +149,7 @@ function setupCheckins(request, dom) {
   button.onclick = () => {
     if (!user) {
       dom.authStatus.textContent = "登入後就能約定下次關心的時間。";
+      dom.emailInput.closest("dialog")?.showModal();
       dom.emailInput.focus();
       return;
     }

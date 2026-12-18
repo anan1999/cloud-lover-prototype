@@ -11,7 +11,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "samantha-memory-"));
 const nativeFetch = global.fetch;
 let server, origin;
 before(async () => {
-  for (const file of ["server.js", "index.html", "memories.html", "voice-utils.js", "checkins.js"]) {
+  for (const file of ["server.js", "conversation.js", "index.html", "memories.html", "voice-utils.js", "checkins.js"]) {
     fs.copyFileSync(path.join(__dirname, "..", file), path.join(root, file));
   }
   process.env = { NODE_ENV: "development", PROVIDER_ORDER: "grounded" };

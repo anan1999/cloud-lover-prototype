@@ -5,482 +5,181 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Samantha AI Companion</title>
   <style>
-    :root {
-      color-scheme: dark;
-      --bg: #101416;
-      --panel: rgba(24, 32, 36, .92);
-      --panel-soft: rgba(255, 255, 255, .06);
-      --line: rgba(255, 255, 255, .12);
-      --text: #f6f2ea;
-      --muted: #aeb9b9;
-      --coral: #ff8b74;
-      --teal: #3ed4c7;
-      --gold: #efc76c;
-      --danger: #ff6b6b;
-      --ok: #76e0a5;
-      --shadow: 0 24px 80px rgba(0, 0, 0, .35);
+    :root { color-scheme:light; --ink:#282c48; --muted:#646982; --line:#dfe1ed; --iris:#554f92; --paper:#fff; }
+    * { box-sizing:border-box }
+    body { margin:0; color:var(--ink); background:linear-gradient(165deg,#f0f0fb,#f9f8fc 58%,#f2f3fa);
+      font:16px/1.65 "Segoe UI","Microsoft JhengHei",sans-serif; }
+    h1,h2,h3,p { margin:0 }
+    button,input,textarea,select { font:inherit; color:inherit; min-width:0 }
+    button,summary { cursor:pointer }
+    button { display:inline-flex; align-items:center; justify-content:center; gap:7px; min-height:42px;
+      background:transparent; border:1px solid transparent; border-radius:13px; padding:7px 13px; font-size:14px; font-weight:600 }
+    button:hover,.active { background:#ecebf9 }
+    button:disabled { opacity:.6; cursor:wait }
+    :focus-visible { outline:3px solid #8277d0; outline-offset:3px }
+    svg.icon { width:21px; height:21px; stroke:currentColor; stroke-width:1.7; fill:none; stroke-linejoin:round; stroke-linecap:round }
+    .hidden,body:not(.dev-mode) .dev-only { display:none!important }
+    a,summary { color:var(--iris) }
+    .app { height:100vh; height:100dvh; display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) auto }
+    .top,.row,.brand,.tools,.starters,.input-row,dialog header,.auth-actions,.checkin-actions,.link-row,.mode-row,.foot {
+      display:flex; align-items:center; gap:10px }
+    .top { padding:16px 5vw; background:#ffffff96; border-bottom:1px solid var(--line); justify-content:space-between }
+    .brand { gap:12px; min-width:0 }
+    .brand strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding-right:3px; font:italic 28px Georgia,serif; letter-spacing:-1px }
+    .brand small { font-size:12px; color:var(--muted); border-left:1px solid var(--line); padding-left:13px }
+    .mark { width:41px; height:41px }
+    .tools { gap:8px; flex-shrink:0 }
+    #settingsBtn,.ghost,.auth-secondary,.starters button { border-color:var(--line); background:#ffffffdb }
+    #settingsBtn:hover,.starters button:hover,.ghost:hover,.auth-secondary:hover { border-color:#aaa5d4; background:#f0efff }
+    .messages { overflow-y:auto; overscroll-behavior:contain; padding:22px max(20px,calc((100% - 800px)/2)); display:flex; flex-direction:column; gap:16px }
+    .messages>* { flex-shrink:0 }
+    .welcome { margin:auto 0; text-align:center; padding:12px 0 }
+    .messages:has(.msg) .welcome { display:none }
+    .scene { display:block; width:100%; height:clamp(155px,29vh,280px); border-radius:28px; margin-bottom:30px }
+    h1 { font-size:clamp(26px,3vw,34px); letter-spacing:1px; line-height:1.4 }
+    .welcome p { color:var(--muted); margin:8px 0 24px }
+    .starters { justify-content:center; flex-wrap:wrap }
+    .starters button { gap:9px; padding:11px 17px; border-radius:22px; font-weight:500; box-shadow:0 2px 5px #39365706 }
+    .starters svg { color:var(--iris) }
+    .composer { min-width:0; width:min(800px,100% - 40px); margin:auto; padding:12px 0 max(18px,env(safe-area-inset-bottom)) }
+    .input-row { background:white; padding:12px; border-radius:25px; border:1px solid #d6d6e7; box-shadow:0 7px 30px #302c5910; gap:4px; align-items:flex-end }
+    .input-row:focus-within { border-color:#9189c8 }
+    #input { flex:1; resize:none; border:0; outline:none; padding:9px 7px; height:44px; max-height:130px; line-height:26px; background:none }
+    #input::placeholder { color:#777991 }
+    .icon-btn { flex:none; width:44px; height:44px; padding:0; color:var(--iris); border-radius:50%; font-size:24px }
+    .auth-primary,#sendBtn { background:var(--iris); color:white }
+    .auth-primary:hover,#sendBtn:hover { background:#39356c }
+    .mic-listening { color:#a33851; background:#fae0e6 }
+    .foot { margin-top:11px; color:var(--muted); font-size:12px; justify-content:center; flex-wrap:wrap; gap:5px 10px }
+    .msg { width:fit-content; max-width:86%; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.8; padding:13px 19px; border-radius:21px }
+    .user { align-self:flex-end; background:var(--iris); color:white; border-bottom-right-radius:5px }
+    .lover { background:white; border:1px solid var(--line); border-bottom-left-radius:5px }
+    .system,.voice-preview,#notice { font-size:14px; color:#824058; align-self:center; text-align:center }
+    .msg small,.reply-tools { color:var(--muted); font-size:12px }
+    .reply-tools { display:flex; gap:12px; align-items:center; justify-content:space-between; margin:6px 0 -6px }
+    .reply-tools button { padding:2px 6px; min-height:32px; font-size:12px; color:var(--iris) }
+    dialog { width:min(460px,100% - 28px); max-height:88dvh; padding:0 24px 24px; border:1px solid var(--line); border-radius:23px;
+      color:inherit; box-shadow:0 25px 80px #1e204735; overflow-wrap:anywhere; overscroll-behavior:contain }
+    dialog::backdrop { background:#24244160 }
+    dialog header { position:sticky; top:0; background:white; justify-content:space-between; padding:13px 0 9px; z-index:1 }
+    dialog h2 { font-size:21px }
+    dialog h3 { font-size:16px; margin-top:20px }
+    dialog p,.auth-status,.voice-note,.checkin-date,.dev-card,.memory-item { font-size:14px; color:var(--muted); margin:10px 0 }
+    dialog label { display:block; font-size:14px; margin:12px 0 5px }
+    dialog input:not([type=checkbox]),dialog select,dialog textarea { display:block; width:100%; margin:4px 0; padding:9px; background:#fafafd; border:1px solid var(--line); border-radius:10px }
+    input { accent-color:var(--iris) }
+    .auth-actions,.checkin-actions,.link-row,.mode-row { flex-wrap:wrap; margin:14px 0 5px; font-size:14px }
+    .checkin-entry,details { border-top:1px solid var(--line); margin-top:16px; padding-top:14px }
+    summary { font-size:15px; font-weight:600 }
+    pre { white-space:pre-wrap; overflow:auto; max-height:300px }
+    .voice-controls label { display:flex; gap:10px; align-items:center; white-space:nowrap }
+    #memoryList:empty::before { content:"還沒有記憶。"; color:var(--muted); font-size:14px }
+    @media(max-width:600px) {
+      .top { padding:10px 12px; gap:2px }
+      .brand { gap:7px }
+      .brand strong { font-size:23px }
+      .brand small,.tools .long { display:none }
+      .mark { width:33px; height:33px }
+      .tools { gap:2px }
+      #checkinBtn svg { display:none }
+      .tools button { padding:7px; font-size:13px; gap:5px; min-width:42px }
+      .messages { padding:15px 16px; gap:12px }
+      .scene { height:clamp(135px,26dvh,224px); margin-bottom:24px; border-radius:22px }
+      .welcome p { font-size:14px; margin-bottom:20px }
+      .starters { gap:8px }
+      .starters button { flex:1; font-size:14px; flex-direction:column; gap:4px; border-radius:16px; padding:13px 2px }
+      .composer { width:calc(100% - 24px); padding:7px 0 max(10px,env(safe-area-inset-bottom)) }
+      .input-row { padding:7px; gap:0 }
+      .foot { gap:2px 8px; margin-top:8px }
+      .msg { max-width:92%; padding:11px 14px }
+      dialog { padding:0 17px 17px }
     }
-
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      min-height: 100vh;
-      overflow: hidden;
-      color: var(--text);
-      font-family: "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", system-ui, sans-serif;
-      background:
-        radial-gradient(circle at 15% 8%, rgba(62, 212, 199, .18), transparent 28%),
-        radial-gradient(circle at 86% 80%, rgba(255, 139, 116, .16), transparent 34%),
-        linear-gradient(135deg, #0d1112, #111a1b 54%, #201b18);
-    }
-    button, input, textarea, select { font: inherit; }
-    button { border: 0; cursor: pointer; }
-
-    .app {
-      height: 100vh;
-      min-height: 0;
-      display: grid;
-      grid-template-columns: minmax(250px, 310px) minmax(360px, 1fr) minmax(290px, 370px);
-      gap: 16px;
-      padding: 16px;
-    }
-    .panel {
-      background: var(--panel);
-      border: 1px solid var(--line);
-      border-radius: 8px;
-      box-shadow: var(--shadow);
-      overflow: hidden;
-      backdrop-filter: blur(18px);
-    }
-    .profile, .chat, .side {
-      height: calc(100vh - 32px);
-      min-height: 0;
-    }
-    .profile, .side { overflow: auto; }
-    .profile { display: flex; flex-direction: column; }
-    .portrait {
-      position: relative;
-      min-height: 326px;
-      background: #0f1718;
-      overflow: hidden;
-    }
-    .portrait img { display: none; }
-    .samantha-card {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      flex-direction: column;
-      justify-content: flex-start;
-      gap: 12px;
-      padding: 22px 18px;
-      background:
-        linear-gradient(145deg, rgba(255, 147, 109, .14), transparent 34%),
-        linear-gradient(315deg, rgba(74, 220, 206, .14), transparent 38%),
-        #10181b;
-    }
-    .samantha-card::before {
-      content: "";
-      width: min(100%, 340px);
-      height: 1px;
-      background: linear-gradient(90deg, transparent, rgba(115, 232, 218, .8), rgba(255, 187, 128, .75), transparent);
-      box-shadow: 0 0 42px rgba(111, 232, 218, .24);
-    }
-    .samantha-kicker {
-      color: var(--muted);
-      font-size: 13px;
-      line-height: 1.7;
-      max-width: 34ch;
-    }
-    .portrait::after {
-      content: "";
-      position: absolute;
-      inset: auto 0 0;
-      height: 48%;
-      background: linear-gradient(transparent, rgba(16, 20, 22, .96));
-    }
-    .identity {
-      position: absolute;
-      left: 18px;
-      right: 18px;
-      bottom: 18px;
-      z-index: 1;
-    }
-    h1, h2, h3, p { margin: 0; }
-    h1 { margin-top: 8px; font-size: 30px; line-height: 1.1; letter-spacing: 0; }
-    h2 { font-size: 18px; }
-    h3 { font-size: 15px; margin: 20px 0 10px; }
-    h3:first-child { margin-top: 0; }
-    .small, label, .subtitle { color: var(--muted); }
-    .small, label { font-size: 13px; }
-    .subtitle { margin-top: 8px; font-size: 14px; line-height: 1.55; }
-    .row, .chips, .quick, .toolbar, .mode-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    .status-dot {
-      width: 9px;
-      height: 9px;
-      border-radius: 50%;
-      background: var(--teal);
-      box-shadow: 0 0 16px var(--teal);
-    }
-    .body, .side-body { padding: 18px; }
-    .meter-block { margin-top: 18px; }
-    .meter-label {
-      display: flex;
-      justify-content: space-between;
-      margin-bottom: 8px;
-      color: var(--muted);
-      font-size: 13px;
-    }
-    .meter { height: 10px; border-radius: 999px; background: rgba(255,255,255,.08); overflow: hidden; }
-    .meter span {
-      display: block;
-      width: 42%;
-      height: 100%;
-      border-radius: inherit;
-      background: linear-gradient(90deg, var(--coral), var(--gold));
-      transition: width .25s ease;
-    }
-    .chip {
-      min-height: 32px;
-      padding: 7px 10px;
-      border: 1px solid var(--line);
-      border-radius: 999px;
-      color: var(--text);
-      background: var(--panel-soft);
-      font-size: 13px;
-    }
-    .chips { margin-top: 16px; }
-
-    .chat { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; }
-    .chat-head {
-      padding: 16px 18px;
-      border-bottom: 1px solid var(--line);
-      display: flex;
-      justify-content: space-between;
-      gap: 12px;
-      align-items: center;
-    }
-    .chat-title { display: grid; gap: 3px; }
-    .messages {
-      padding: 18px;
-      overflow: auto;
-      min-height: 0;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      scroll-behavior: smooth;
-    }
-    .msg {
-      max-width: min(72ch, 86%);
-      padding: 12px 14px;
-      border-radius: 8px;
-      line-height: 1.58;
-      font-size: 15px;
-      white-space: pre-wrap;
-    }
-    .lover { align-self: flex-start; background: var(--panel-soft); border: 1px solid var(--line); }
-    .user { align-self: flex-end; color: #101416; background: linear-gradient(135deg, var(--teal), #d6fff8); }
-    .system {
-      align-self: center;
-      max-width: 94%;
-      color: var(--muted);
-      background: rgba(255,255,255,.05);
-      border: 1px dashed var(--line);
-      font-size: 13px;
-    }
-    .typing { width: 58px; display: flex; gap: 5px; align-items: center; }
-    .typing i {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--muted);
-      animation: pulse 1s infinite ease-in-out;
-    }
-    .typing i:nth-child(2) { animation-delay: .15s; }
-    .typing i:nth-child(3) { animation-delay: .3s; }
-    @keyframes pulse {
-      0%, 80%, 100% { opacity: .35; transform: translateY(0); }
-      40% { opacity: 1; transform: translateY(-3px); }
-    }
-    .composer { border-top: 1px solid var(--line); padding: 14px; display: grid; gap: 10px; }
-    .quick button, .ghost, .icon-btn {
-      min-height: 34px;
-      padding: 0 12px;
-      border-radius: 8px;
-      color: var(--text);
-      background: rgba(255,255,255,.08);
-      border: 1px solid var(--line);
-    }
-    .icon-btn { width: 38px; height: 38px; padding: 0; display: inline-grid; place-items: center; }
-    .voice-controls {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      align-items: center;
-    }
-    .voice-controls label {
-      min-height: 34px;
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding: 0 10px;
-      border: 1px solid var(--line);
-      border-radius: 8px;
-      background: rgba(255,255,255,.055);
-      color: var(--text);
-      font-size: 13px;
-    }
-    .voice-controls input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--teal); }
-    .voice-controls input[type="range"] { width: 82px; min-height: 0; padding: 0; accent-color: var(--teal); }
-    .voice-controls select { width: auto; min-width: 92px; min-height: 34px; }
-    .mic-listening { color: #101416; background: var(--teal); box-shadow: 0 0 0 3px rgba(62,212,199,.18); }
-    .voice-note, .voice-preview { color: var(--muted); font-size: 12px; line-height: 1.45; }
-    .voice-preview {
-      padding: 8px 10px;
-      border: 1px dashed var(--line);
-      border-radius: 8px;
-      background: rgba(255,255,255,.04);
-    }
-    .input-row { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: end; }
-    textarea, input, select {
-      width: 100%;
-      border: 1px solid var(--line);
-      border-radius: 8px;
-      color: var(--text);
-      background: rgba(255,255,255,.07);
-      outline: none;
-    }
-    textarea { min-height: 54px; max-height: 140px; resize: vertical; padding: 12px 13px; line-height: 1.45; }
-    input, select { min-height: 40px; padding: 0 11px; }
-    select { color: #f6f2ea; background-color: #20282c; }
-    select option { color: #f6f2ea; background-color: #20282c; }
-    select option:checked { color: #111817; background-color: #7fe5dc; }
-    textarea:focus, input:focus, select:focus { border-color: rgba(62,212,199,.8); box-shadow: 0 0 0 3px rgba(62,212,199,.13); }
-    .send {
-      min-width: 88px;
-      min-height: 54px;
-      border-radius: 8px;
-      color: #111;
-      background: linear-gradient(135deg, var(--coral), var(--gold));
-      font-weight: 700;
-    }
-
-    .field { display: grid; gap: 7px; margin-bottom: 12px; }
-    .memory-list, .dev-stack { display: grid; gap: 8px; }
-    .memory-item, .dev-card, .danger-note, .payload {
-      border: 1px solid var(--line);
-      border-radius: 8px;
-      background: rgba(255,255,255,.05);
-      color: var(--muted);
-      font-size: 13px;
-      line-height: 1.45;
-    }
-    .memory-item, .dev-card { padding: 10px; }
-    .danger-note { border-left: 3px solid var(--danger); padding: 9px 10px; color: #ffd0d0; }
-    .link-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
-    .link-row a { color: var(--teal); font-size: 13px; text-decoration: none; }
-    .link-row a:hover { text-decoration: underline; }
-    .memory-preview { margin-top: 12px; font-size: 13px; overflow-wrap: anywhere; }
-    .memory-preview summary { cursor: pointer; }
-    .memory-preview .memory-list { margin-top: 8px; max-height: 36vh; overflow: auto; }
-    .memory-preview .memory-list:empty::after { content: "目前沒有使用中的記憶。"; }
-    .payload {
-      width: 100%;
-      min-height: 190px;
-      max-height: 320px;
-      overflow: auto;
-      padding: 10px;
-      white-space: pre-wrap;
-      font-family: Consolas, ui-monospace, monospace;
-    }
-    .badge { color: #101416; background: var(--ok); border-radius: 999px; padding: 3px 8px; font-size: 12px; font-weight: 700; }
-    .hidden { display: none !important; }
-    .toggle {
-      display: inline-flex;
-      padding: 3px;
-      border: 1px solid var(--line);
-      border-radius: 8px;
-      background: rgba(255,255,255,.06);
-    }
-    .toggle button {
-      min-height: 30px;
-      padding: 0 10px;
-      border-radius: 6px;
-      color: var(--muted);
-      background: transparent;
-    }
-    .toggle button.active { color: #101416; background: var(--teal); }
-    .dev-only { display: none; }
-    body.dev-mode .dev-only { display: block; }
-    .mode-row { display: flex; justify-content: space-between; margin-bottom: 12px; }
-    .auth-card {
-      margin-bottom: 18px;
-      padding: 14px;
-      border: 1px solid var(--line);
-      border-radius: 8px;
-      background: rgba(255,255,255,.05);
-      display: grid;
-      gap: 10px;
-    }
-    .auth-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .auth-primary {
-      min-height: 38px;
-      border-radius: 8px;
-      color: #101416;
-      background: var(--teal);
-      font-weight: 700;
-    }
-    .auth-secondary {
-      min-height: 38px;
-      border-radius: 8px;
-      color: var(--text);
-      background: rgba(255,255,255,.08);
-      border: 1px solid var(--line);
-    }
-    .auth-status { min-height: 18px; color: var(--muted); font-size: 13px; line-height: 1.4; }
-
-    .quick #checkinBtn { color: var(--teal); border-color: rgba(62,212,199,.45); }
-    #checkinDialog {
-      width: min(460px, calc(100vw - 24px)); max-height: 88dvh; padding: 22px;
-      color: var(--text); background: #172124; border: 1px solid #385052;
-      border-radius: 14px; box-shadow: var(--shadow); color-scheme: dark;
-    }
-    #checkinDialog::backdrop { background: rgba(4,10,11,.72); }
-    #checkinDialog header { display: flex; justify-content: space-between; align-items: center; }
-    #checkinDialog h2 { margin: 0; font-size: 21px; }
-    #checkinDialog p, .checkin-date { margin: 6px 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
-    #checkinDialog form, #checkinDialog label { display: grid; gap: 8px; min-width: 0; }
-    #checkinDialog form { gap: 14px; margin: 16px 0 6px; }
-    #checkinDialog input { min-width: 0; }
-    #checkinDialog button { font-size: 14px; }
-    #checkinDialog #checkinStatus { color: var(--teal); }
-    #checkinDialog .checkin-entry { padding: 14px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
-    #checkinDialog .checkin-entry:last-child { padding-bottom: 0; }
-    .checkin-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
-    .checkin-actions button { padding: 0 12px; }
-    #checkinPrompt { border-left: 3px solid var(--teal); overflow-wrap: anywhere; }
-    #checkinPrompt small { color: var(--teal); display: block; margin-bottom: 6px; }
-    @media (max-width: 1120px) {
-      body { overflow: auto; }
-      .app { height: auto; min-height: 100vh; }
-      .app { grid-template-columns: 280px 1fr; }
-      .profile, .chat { height: calc(100vh - 32px); }
-      .side { grid-column: 1 / -1; height: auto; min-height: auto; }
-    }
-    @media (max-width: 760px) {
-      .app { grid-template-columns: minmax(0, 1fr); padding: 10px; }
-      .profile, .side { height: auto; min-height: auto; }
-      .chat { grid-row: 1; height: calc(100dvh - 20px); min-height: 630px; }
-      .composer { padding: 10px; min-width: 0; }
-      .chat { grid-template-columns: minmax(0, 1fr); }
-      .quick { flex-wrap: nowrap; overflow-x: auto; }
-      .quick button { flex: 0 0 auto; }
-      .voice-controls { gap: 6px; max-height: 130px; overflow-y: auto; }
-      .voice-controls label { min-width: 0; }
-      .voice-controls select { min-width: 0; max-width: 200px; }
-      .msg { overflow-wrap: anywhere; }
-      .portrait, .portrait img { min-height: 280px; }
-      .msg { max-width: 94%; }
-      .input-row { grid-template-columns: minmax(0, 1fr) auto; }
-      .chat-head { align-items: flex-start; }
-    }
+    @media(max-height:590px) { .scene { display:none } .welcome p { margin-bottom:12px } .welcome { padding:0 } }
   </style>
 </head>
 <body>
   <main class="app">
-    <section class="panel profile" aria-label="Samantha companion">
-      <div class="portrait">
-        <img src="" alt="" id="loverPortrait">
-        <div class="samantha-card" aria-hidden="true">
-          <p class="samantha-kicker">有件事想留到明天再聊？<br>按「約定關心」，選個方便的時間。</p>
-        </div>
-        <div class="identity">
-          <div class="row"><span class="status-dot"></span><span class="small">在線，準備整理你的今天</span></div>
-          <h1 id="loverNameTitle">Samantha</h1>
-          <p class="subtitle" id="loverSubtitle">溫暖、聰明、會記得脈絡。陪你聊天、工作、反思，也守住健康邊界。</p>
-        </div>
+    <header class="top">
+      <div class="brand">
+        <svg class="mark" viewBox="0 0 44 44" aria-hidden="true">
+          <circle cx="22" cy="22" r="22" fill="#514c87"/>
+          <path d="M28 9a12.5 12.5 0 1 0 5 20A13 13 0 0 1 28 9" fill="#ffdfb6"/>
+          <path d="M16 30Q25 24 36 27M10 33Q18 30 28 32" stroke="#fdfbff" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+          <path d="M32 11l1.3 4 3.7 1-3.7 1-1.3 4-1-4-4-1 4-1z" fill="#fff"/>
+        </svg>
+        <strong id="loverNameInline">Samantha</strong><small>AI 聊天夥伴</small>
       </div>
-      <div class="body">
-        <div class="meter-block">
-          <div class="meter-label"><span>熟悉度</span><strong id="intimacyText">42%</strong></div>
-          <div class="meter"><span id="intimacyBar"></span></div>
-        </div>
-        <div class="chips">
-          <span class="chip">長期記憶</span>
-          <span class="chip">主動話題</span>
-          <span class="chip">情緒理解</span>
-          <span class="chip">健康邊界</span>
-        </div>
+      <nav class="tools" aria-label="聊天工具">
+        <button id="checkinBtn" aria-haspopup="dialog">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-13 5 3 3 5-5"/></svg>約定關心</button>
+        <button id="settingsBtn" aria-label="帳號與設定" aria-haspopup="dialog">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 7 0 0 1 16 0"/></svg><span class="long" id="accountLabel">登入</span></button>
+      </nav>
+    </header>
+    <section class="messages" id="messages" aria-label="聊天紀錄" aria-live="polite"></section>
+    <footer class="composer">
+      <div class="voice-preview hidden" id="voicePreview"></div>
+      <div id="notice" role="status"></div>
+      <div class="input-row">
+        <button class="icon-btn" id="voiceBtn" title="語音設定" aria-label="語音設定" aria-haspopup="dialog">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/></svg>
+        </button>
+        <textarea aria-label="訊息" id="input" rows="1" placeholder="想說些什麼？" maxlength="500"></textarea>
+        <button class="icon-btn" id="micBtn" title="語音輸入" aria-label="語音輸入">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v4m-3 0h6"/></svg>
+        </button>
+        <button class="icon-btn" id="sendBtn" title="送出" aria-label="送出">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7" stroke-width="2.3"/></svg>
+        </button>
       </div>
-    </section>
-
-    <section class="panel chat" aria-label="聊天">
-      <header class="chat-head">
-        <div class="chat-title">
-          <h2>和 <span id="loverNameInline">Samantha</span> 聊聊</h2>
-          <span id="moodLine">模式：API，日常聊天</span>
-        </div>
-        <div class="toolbar">
-          <button class="icon-btn" title="新增回憶" id="memoryBtn" aria-label="新增回憶">＋</button>
-          <button class="icon-btn" title="清空聊天" id="clearBtn" aria-label="清空聊天">↺</button>
-        </div>
-      </header>
-
-      <div class="messages" id="messages" aria-live="polite"></div>
-
-      <footer class="composer">
-        <div class="quick">
-          <button type="button" id="checkinBtn" aria-haspopup="dialog">約定關心</button>
-          <button data-prompt="早安，今天幫我整理一下狀態。">早安</button>
-          <button data-prompt="你主動開一個話題，根據你記得的我。">主動話題</button>
-          <button data-prompt="我今天有點亂，幫我一起釐清。">釐清</button>
-          <button data-prompt="聊聊今天的時事，挑一個值得想的。">時事</button>
-        </div>
-        <div class="voice-controls" aria-label="語音控制">
-          <button class="icon-btn" id="micBtn" type="button" title="語音輸入" aria-label="語音輸入">Mic</button>
-          <label for="voiceReplyToggle">
-            <input id="voiceReplyToggle" type="checkbox">
-            Samantha voice reply
-          </label>
-          <button class="ghost" id="voiceStopBtn" type="button">停止語音</button>
-          <label for="voiceStyleSelect">聲線
-            <select id="voiceStyleSelect">
-              <option value="warm">溫柔</option>
-              <option value="clear">清晰</option>
-              <option value="low">低沉</option>
-              <option value="bright">輕快</option>
-            </select>
-          </label>
-          <label for="voiceRateInput">語速
-            <input id="voiceRateInput" type="range" min="0.75" max="1.35" step="0.05" value="1">
-          </label>
-          <label for="voicePitchInput">音高
-            <input id="voicePitchInput" type="range" min="0.75" max="1.25" step="0.05" value="1">
-          </label>
-          <label for="voiceLangSelect">語言
-            <select id="voiceLangSelect">
-              <option value="zh-TW">zh-TW</option>
-              <option value="zh-HK">zh-HK</option>
-              <option value="zh-CN">zh-CN</option>
-              <option value="en-US">en-US</option>
-            </select>
-          </label>
-          <label for="voiceNameSelect">聲音
-            <select id="voiceNameSelect">
-              <option value="">自動選擇</option>
-            </select>
-          </label>
-          <button class="ghost" id="voicePreviewBtn" type="button">試聽</button>
-        </div>
-        <div class="voice-note" id="voiceStatus">語音輸入是選用功能；麥克風權限由瀏覽器控制。</div>
-        <div class="voice-preview hidden" id="voicePreview"></div>
-        <div class="input-row">
-          <textarea id="input" placeholder="跟 Samantha 說點什麼..." maxlength="500"></textarea>
-          <button class="send" id="sendBtn">送出</button>
-        </div>
-      </footer>
-    </section>
-
-    <aside class="panel side" aria-label="設定">
+      <div class="foot"><span id="moodLine">AI 回覆可能有誤</span>·<span id="sessionHint">訪客模式</span><a href="/privacy.html" target="_blank" rel="noreferrer">隱私說明</a></div>
+    </footer>
+  </main>
+  <template id="welcomeTemplate">
+    <div class="welcome">
+      <svg viewBox="0 0 800 280" class="scene" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <defs>
+          <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#565593"/><stop offset=".45" stop-color="#b8a3ca"/><stop offset=".75" stop-color="#ffbf99"/><stop offset="1" stop-color="#ffdda9"/></linearGradient>
+          <linearGradient id="water" x2="0" y2="1"><stop stop-color="#e7bdd0"/><stop offset="1" stop-color="#656fa4"/></linearGradient>
+          <radialGradient id="halo"><stop stop-color="#fff3bd" stop-opacity=".92"/><stop offset="1" stop-color="#ffb582" stop-opacity="0"/></radialGradient>
+          <path id="fir" d="M0 0l-5 14 3-2-6 12 4-2-7 14 5-2-7 13h11v7h4v-7h11L6 34l5 2-7-14 4 2-6-12 3 2z"/>
+          <g id="forest"><use href="#fir" transform="translate(0 8) scale(.9)"/><use href="#fir" x="14"/><use href="#fir" transform="translate(24 18) scale(.7)"/><use href="#fir" x="38" y="5"/><use href="#fir" transform="translate(52 15) scale(.78)"/></g>
+          <path id="glint" d="M0-5L1-1 4 0 1 1 0 5-1 1-4 0-1-1Z"/>
+        </defs>
+        <path fill="url(#sky)" d="M0 0h800v200H0z"/>
+        <circle cx="427" cy="134" r="147" fill="url(#halo)"/>
+        <g fill="#fff5ed"><use href="#glint" x="334" y="44"/><use href="#glint" x="580" y="60"/><use href="#glint" x="173" y="69"/>
+          <circle cx="80" cy="31" r="1"/><circle cx="221" cy="42" r="1.4"/><circle cx="261" cy="71" r="1"/><circle cx="351" cy="29" r=".9"/><circle cx="465" cy="54" r="1.2"/><circle cx="632" cy="24" r="1.2"/><circle cx="734" cy="49" r="1.5"/></g>
+        <circle cx="427" cy="134" r="34" fill="#fff3c7"/>
+        <g fill="#ffe2cf" opacity=".53"><path d="M193 105q55-6 99-4l93 5zM476 90q60-8 79-3l35 3zM85 80l45-5 49 5zM367 142l51-3 53 3z"/></g>
+        <path fill="#ae91b1" d="M0 117L146 90l86 45 76-24 54 25 66 34 93-47 50 13 78-53 151 57v60H0Z"/>
+        <path fill="#877da7" d="M0 91l80 29 45-7 33 11 54-4 72 28 20-5 66 24 64 14 71-30 62-8 88-40 30 6 115-43v137H0Z"/>
+        <path fill="#655f91" d="M0 88l86 36 35 3 58 23 76 12 84 26H0ZM800 102l-109 22-51 28-84 9-69 27h313Z"/>
+        <path fill="url(#water)" d="M0 186h800v94H0z"/>
+        <path fill="#ffdcaf" d="M393 187h69l-26 3 14 2-56 1 26-4zM406 196h45l-14 2h-38zM380 202h62l-20 2zM418 209h44l-20 2zM405 217h37l-18 2zM414 228h25l-20 2zM390 245l46-2-11 3z"/>
+        <path stroke="#e7cddf" stroke-width="1.5" opacity=".7" d="M227 199h96m-38 14h68m117-12h51m-7 23h71m-329 17h84m137 19h21m-136 5h52"/>
+        <g fill="#494d80"><path d="M0 137l86 14 67 23 49 1 77 23H0ZM800 138l-86 3-106 40-62 8-23 6h277Z"/>
+          <use href="#forest" transform="translate(169 149) scale(.6)"/><use href="#forest" transform="translate(206 169) scale(.38)"/><use href="#forest" transform="translate(594 163) scale(.45)"/><use href="#forest" x="682" y="112"/></g>
+        <g fill="#303962"><path d="M0 175l84 8 97 32 134 14-25 4H0ZM800 160l-60 4-79 33-89 17-94 6 74 4h248Z"/>
+          <use href="#forest" x="116" y="154"/><use href="#forest" transform="translate(185 190) scale(.55)"/><use href="#forest" transform="translate(567 167) scale(.86)"/><use href="#forest" transform="translate(632 121) scale(1.55)"/>
+          <path d="M513 218v-18l12-11 13 10v19z"/><path fill="#d77969" d="M507 202l18-17 19 17h-7l-12-11-12 11z"/><path fill="#ffdc91" d="M519 203h5v7h-5zm9 0h5v7h-5z"/>
+        </g>
+        <path fill="#ffcf94" d="M515 226h23l-9 2h-11zm4 6h13l-11 2z"/>
+        <g fill="#222c52"><path d="M0 207l87 9 93 35 112 29H0ZM800 202l-141 40-108 38h249Z"/>
+          <use href="#forest" transform="translate(0 64) scale(3)"/><use href="#forest" transform="translate(145 177) scale(1.4)"/><use href="#forest" transform="translate(694 77) scale(2.8)"/></g>
+        <path stroke="#48436c" stroke-width="1.6" fill="none" stroke-linecap="round" d="M298 83q8 0 11 5 3-6 10-6m-43 10q5 0 8 4 2-4 6-4m33-21q4-1 6 3 3-4 7-4"/>
+      </svg>
+      <h1>今天過得怎麼樣？</h1>
+      <p>不用先整理好，從你最想說的那句開始。</p>
+      <div class="starters">
+        <button data-prompt="我只想說說，你先聽就好。"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5a5.5 5.5 0 0 0-8 0 5.5 5.5 0 0 0-8 8l8 8 8-8a5.5 5.5 0 0 0 0-8Z"/></svg>只想說說</button>
+        <button data-prompt="幫我想怎麼回，對方說：「」"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 1-8 8H8l-5 3 1-6A9 9 0 1 1 20 11ZM8 9h8m-8 4h5"/></svg>幫我想回覆</button>
+        <button data-prompt="講個跟開會有關的笑話吧。"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 14q4 6 8 0m-7-5v1m6-1v1"/></svg>來個笑話</button>
+      </div>
+    </div>
+  </template>
+  <dialog id="settings" aria-labelledby="settingsTitle">
+    <header><h2 id="settingsTitle">帳號與設定</h2><button class="icon-btn" data-close aria-label="關閉">×</button></header>
       <div class="side-body">
         <section class="auth-card" aria-label="帳號">
           <div class="row" style="justify-content: space-between;">
@@ -505,37 +204,19 @@
               <button class="auth-secondary" id="registerBtn" type="button">註冊</button>
             </div>
           </div>
-          <div class="auth-status" id="authStatus">登入後會保存設定、記憶和聊天紀錄。</div>
+          <div class="auth-status" id="authStatus" role="status">登入後會保存設定、記憶和聊天紀錄。</div>
           <div class="link-row">
             <a id="manageMemories" class="hidden" href="/memories.html" target="_blank" rel="noreferrer">管理長期記憶 ↗</a>
             <a href="/privacy.html" target="_blank" rel="noreferrer">隱私說明</a>
           </div>
           <details class="memory-preview">
             <summary>記憶摘要</summary>
+            <button class="ghost" id="memoryBtn">新增記憶</button>
             <div class="memory-list" id="memoryList"></div>
           </details>
         </section>
 
-        <div class="mode-row">
-          <div class="toggle" aria-label="模式切換">
-            <button id="userModeBtn" class="active" type="button">使用者</button>
-            <button id="devModeBtn" type="button">開發者</button>
-          </div>
-          <span class="badge" id="modeBadge">API</span>
-        </div>
-
-        <div class="dev-only">
-          <h3>Companion 設定</h3>
-          <div class="field">
-            <label for="characterSelect">身份</label>
-            <select id="characterSelect">
-              <option value="samantha">Samantha：AI Companion</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="nameInput">名稱</label>
-            <input id="nameInput" value="Samantha" maxlength="16">
-          </div>
+        <details><summary>對話偏好</summary>
           <div class="field">
             <label for="toneSelect">互動語氣</label>
             <select id="toneSelect">
@@ -558,6 +239,28 @@
             <input id="userName" value="你" maxlength="10">
           </div>
 
+        </details>
+        <details><summary>進階設定</summary>
+        <div class="mode-row">
+          <div class="toggle" aria-label="模式切換">
+            <button id="userModeBtn" class="active" type="button">使用者</button>
+            <button id="devModeBtn" type="button">開發者</button>
+          </div>
+          <span class="badge" id="modeBadge">API</span>
+        </div>
+
+        <div class="dev-only">
+          <h3>Companion 設定</h3>
+          <div class="field">
+            <label for="characterSelect">身份</label>
+            <select id="characterSelect">
+              <option value="samantha">Samantha：AI Companion</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="nameInput">名稱</label>
+            <input id="nameInput" value="Samantha" maxlength="16">
+          </div>
           <h3>產品邊界</h3>
           <p class="danger-note">Samantha 不是真人、戀人或治療師。當使用者提到自傷、危機或過度依賴時，系統會改用安全回應，鼓勵聯絡可信任的人與專業資源。</p>
           <div class="link-row">
@@ -597,9 +300,48 @@
           <h3>上次送出的 LLM 封包</h3>
           <pre class="payload" id="payloadPreview"></pre>
         </div>
+        </details>
+        <button class="ghost" style="margin-top:20px" id="clearBtn">清空目前畫面</button>
       </div>
-    </aside>
-  </main>
+  </dialog>
+  <dialog id="voiceDialog" aria-labelledby="voiceTitle">
+    <header><h2 id="voiceTitle">語音設定</h2><button class="icon-btn" data-close aria-label="關閉">×</button></header>
+        <div class="voice-controls" aria-label="語音控制">
+          <label for="voiceReplyToggle">
+            <input id="voiceReplyToggle" type="checkbox">
+            自動朗讀回覆
+          </label>
+          <button class="ghost" id="voiceStopBtn" type="button">停止語音</button>
+          <label for="voiceStyleSelect">聲線
+            <select id="voiceStyleSelect">
+              <option value="warm">溫柔</option>
+              <option value="clear">清晰</option>
+              <option value="low">低沉</option>
+              <option value="bright">輕快</option>
+            </select>
+          </label>
+          <label for="voiceRateInput">語速
+            <input id="voiceRateInput" type="range" min="0.75" max="1.35" step="0.05" value="1">
+          </label>
+          <label for="voicePitchInput">音高
+            <input id="voicePitchInput" type="range" min="0.75" max="1.25" step="0.05" value="1">
+          </label>
+          <label for="voiceLangSelect">語言
+            <select id="voiceLangSelect">
+              <option value="zh-TW">zh-TW</option>
+              <option value="zh-HK">zh-HK</option>
+              <option value="zh-CN">zh-CN</option>
+              <option value="en-US">en-US</option>
+            </select>
+          </label>
+          <label for="voiceNameSelect">聲音
+            <select id="voiceNameSelect">
+              <option value="">自動選擇</option>
+            </select>
+          </label>
+          <button class="ghost" id="voicePreviewBtn" type="button">試聽</button>
+        </div>
+        <div class="voice-note" id="voiceStatus">語音輸入是選用功能；麥克風權限由瀏覽器控制。</div>  </dialog>
 
   <dialog id="checkinDialog" aria-labelledby="checkinHeading">
     <header>
@@ -692,8 +434,6 @@
     const dom = {
       messages: document.querySelector("#messages"),
       input: document.querySelector("#input"),
-      intimacyBar: document.querySelector("#intimacyBar"),
-      intimacyText: document.querySelector("#intimacyText"),
       memoryList: document.querySelector("#memoryList"),
       payloadPreview: document.querySelector("#payloadPreview"),
       routeStatus: document.querySelector("#routeStatus"),
@@ -767,7 +507,7 @@
     }
 
     function compactRecentMessages() {
-      return state.messages.slice(-10).map(message => ({
+      return state.messages.filter(m => !m.welcome && m.role !== "system").slice(-10).map(message => ({
         role: promptRoleForMessage(message),
         content: String(message.text || "").slice(0, 800)
       })).filter(message => message.content);
@@ -775,6 +515,7 @@
 
     function extractClientPreferredName(text) {
       const source = String(text || "").trim();
+      if (/(貓|狗|兔子|鸚鵡|倉鼠|毛孩|柴犬).{0,4}名字(?:叫|是)/.test(source)) return "";
       const match = source.match(/(?:可以)?(?:把我)?(?:改叫我|改叫|叫我|稱呼我|喊我)\s*([A-Za-z][A-Za-z0-9_-]{1,23}|[\u4e00-\u9fff]{2,12})/u)
         || source.match(/(?:我叫|我的名字是|名字叫|名字是)\s*([A-Za-z][A-Za-z0-9_-]{1,23}|[\u4e00-\u9fff]{2,12})/u);
       const name = String(match?.[1] || "").replace(/(可以嗎|好嗎|嗎|呢|吧|啦|喔|啊)$/u, "").trim();
@@ -782,7 +523,7 @@
     }
 
     function buildConversationSummary() {
-      const older = state.messages.slice(-48, -10);
+      const older = state.messages.filter(m => !m.welcome && m.role !== "system").slice(-48, -10).filter(m => m.role === "user");
       const notes = [];
       const preferredName = [...state.memories, ...older.map(message => message.text)].reverse().map(extractClientPreferredName).find(Boolean);
       if (preferredName) notes.push(`使用者希望被稱呼為 ${preferredName}`);
@@ -861,22 +602,16 @@
         await delay(450);
         return mockLLM(userText);
       }
-      const startedAt = performance.now();
       const response = await fetch(state.endpoint, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(75000),
         body: JSON.stringify(payload)
       });
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));
-        const elapsedMs = performance.now() - startedAt;
-        const message = response.status === 503
-          ? (elapsedMs >= 55_000
-              ? "模型暫時忙線，Gemini 與 Codex 已等候約一分鐘仍未完成。請稍後再試。"
-              : "模型很快失敗，通常是 Gemini key、Codex API/worker 或後端環境變數尚未設定好。請確認 Render 的 Codex 設定。")
-          : (data.error || `API 回應失敗：${response.status}`);
-        throw new Error(message);
+        throw new Error(data.error || "API 回應失敗 " + response.status);
       }
       return response.json();
     }
@@ -897,11 +632,8 @@
       return data;
     }
 
-    function greetingForCharacter(key) {
-      return {
-        role: "lover",
-        text: "我在。今天不用急著整理好，你先丟一句現在最真實的話，我會從那裡陪你接下去。"
-      };
+    function greetingForCharacter() {
+      return { role: "lover", welcome: true, text: "" };
     }
 
     function relationshipFor(key) {
@@ -947,6 +679,9 @@
     function applyAccountData(data) {
       state.currentUser = data.user || null;
       checkins.setUser(state.currentUser);
+      document.querySelector("#accountLabel").textContent = state.currentUser ? "設定" : "登入";
+      document.querySelector("#sessionHint").textContent = state.currentUser ? "已登入，對話會保存" : "訪客對話不會存到帳號";
+      document.querySelector("#memoryBtn").textContent = state.currentUser ? "新增長期記憶" : "新增本次記憶";
       document.querySelector("#manageMemories").classList.toggle("hidden", !state.currentUser);
       if (!state.currentUser) {
         dom.authTitle.textContent = "訪客模式";
@@ -986,7 +721,7 @@
       dom.authTitle.textContent = `已登入：${state.currentUser.display_name || state.currentUser.email}`;
       dom.authForm.classList.add("hidden");
       dom.logoutBtn.classList.remove("hidden");
-      dom.authStatus.textContent = `已載入 ${state.messages.length} 則聊天紀錄。之後的問答會自動保存。`;
+      dom.authStatus.textContent = `已載入 ${state.messages.filter(m => !m.welcome).length} 則聊天紀錄。之後的問答會自動保存。`;
       renderAll(true);
     }
 
@@ -1000,12 +735,15 @@
     }
 
     async function loginOrRegister(mode) {
+      if (sending) return;
+      if (state.messages.some(m => m.role === "user") && !confirm("登入會切換到帳號的聊天紀錄，訪客對話將消失。確定繼續嗎？")) return;
       const email = dom.emailInput.value.trim();
       const password = dom.passwordInput.value;
       const displayName = dom.displayNameInput.value.trim() || dom.userName?.value || "你";
       dom.authStatus.textContent = mode === "register" ? "正在建立帳號..." : "正在登入...";
       try {
         const data = await authRequest(`/api/auth/${mode}`, { email, password, display_name: displayName });
+        dom.passwordInput.value = "";
         applyAccountData(data);
       } catch (error) {
         dom.authStatus.textContent = error.message.includes("Password") ? "密碼至少需要 8 個字。" : `帳號處理失敗：${error.message}`;
@@ -1115,10 +853,7 @@
         const userNameInput = document.querySelector("#userName");
         if (userNameInput) userNameInput.value = state.userName;
       }
-      pushMessage("lover", result.reply);
-      if (result.safety !== "normal") {
-        pushMessage("system", result.safety === "crisis" ? "安全分流：這段話可能涉及危機，已改用危機支援回覆。" : "邊界提醒：這段話可能有依賴風險，已降低熟悉度增量並鼓勵現實支持。");
-      }
+      pushMessage("lover", result.reply, result.reply_source || (state.llmMode === "mock" ? "mock" : ""));
       renderRouteStatus(result.debug);
       syncCurrentMessages();
       renderAll(false);
@@ -1274,7 +1009,9 @@
 
     function renderVoiceStatus(message = "") {
       dom.micBtn.classList.toggle("mic-listening", state.voice.listening);
-      dom.micBtn.textContent = state.voice.listening ? "Stop" : "Mic";
+      dom.micBtn.setAttribute("aria-pressed", String(state.voice.listening));
+      dom.micBtn.setAttribute("aria-label", state.voice.listening ? "停止聆聽" : "語音輸入");
+      if (!document.querySelector("#voiceDialog").open && message) notice(message);
       const support = state.voice.support;
       const base = support.speech_recognition_supported
         ? "語音輸入是選用功能；麥克風權限由瀏覽器控制，不會儲存原始音訊。"
@@ -1357,7 +1094,7 @@
       recognition.onstart = () => {
         state.voice.listening = true;
         renderVoicePreview();
-        renderVoiceStatus("正在聽你說話；再按一次 Mic 可以停止。");
+        renderVoiceStatus("正在聽，再按一下麥克風可停止。");
       };
       recognition.onresult = event => {
         let interim = "";
@@ -1381,8 +1118,15 @@
         renderVoiceStatus();
         renderVoicePreview();
         if (transcript) {
-          dom.input.value = transcript;
-          send(transcript, { voiceMode: true });
+          const combined = [dom.input.value, transcript].filter(Boolean).join(" ");
+          if (combined.length > dom.input.maxLength) return notice("語音加上草稿超過 500 字，請先縮短內容。");
+          dom.input.value = combined;
+          state.voice.finalTranscript = state.voice.interimTranscript = "";
+          renderVoicePreview();
+          resizeInput();
+          dom.input.focus();
+          voiceDraft = true;
+          notice("已轉成文字，確認後再送出。");
         }
       };
       try {
@@ -1397,53 +1141,99 @@
       state.voice.recognition.stop();
     }
 
+    const settings = document.querySelector("#settings");
+    const sendButton = document.querySelector("#sendBtn");
+    const clearButton = document.querySelector("#clearBtn");
+    let sending = false;
+    let voiceDraft = false;
+    let noticeTimer;
+    function notice(text) {
+      const node = document.querySelector("#notice");
+      clearTimeout(noticeTimer);
+      node.textContent = text;
+      noticeTimer = setTimeout(() => { node.textContent = ""; }, 5000);
+    }
+    function resizeInput() {
+      dom.input.style.height = "auto";
+      dom.input.style.height = Math.max(44, dom.input.scrollHeight) + "px";
+    }
     function addMessageNode(message) {
+      if (message.welcome) {
+        dom.messages.append(document.querySelector("#welcomeTemplate").content.cloneNode(true));
+        return;
+      }
       const bubble = document.createElement("div");
-      bubble.className = `msg ${message.role}`;
+      bubble.className = "msg " + message.role;
       bubble.textContent = message.text;
+      if (message.role === "lover") {
+        const actions = document.createElement("div");
+        actions.className = "reply-tools";
+        const source = document.createElement("span");
+        source.textContent = ({ grounded: "規則回覆", mock: "模擬回覆", model: "AI 回覆", lookup: "查詢回覆" })[message.source] || "Samantha";
+        const copy = document.createElement("button");
+        copy.textContent = "複製";
+        copy.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(message.text);
+            copy.textContent = "已複製";
+            setTimeout(() => { copy.textContent = "複製"; }, 1800);
+          } catch { notice("無法使用剪貼簿，請選取文字複製。"); }
+        };
+        actions.append(source, copy);
+        bubble.append(actions);
+      }
       dom.messages.appendChild(bubble);
+      return bubble;
     }
 
-    function pushMessage(role, text) {
-      const message = { role, text };
+    function pushMessage(role, text, source) {
+      const message = { role, text, source };
       state.messages.push(message);
-      addMessageNode(message);
+      const bubble = addMessageNode(message);
       dom.messages.scrollTop = dom.messages.scrollHeight;
+      return bubble;
     }
 
-    function showTyping() {
-      const bubble = document.createElement("div");
-      bubble.className = "msg lover typing";
-      bubble.id = "typing";
-      bubble.innerHTML = "<i></i><i></i><i></i>";
-      dom.messages.appendChild(bubble);
-      dom.messages.scrollTop = dom.messages.scrollHeight;
-    }
-
-    function removeTyping() {
-      document.querySelector("#typing")?.remove();
-    }
-
-    async function send(text, options = {}) {
+    async function send(text) {
       const trimmed = text.trim();
-      if (!trimmed) return;
-      pushMessage("user", trimmed);
+      if (!trimmed || sending) return;
+      const payload = buildLLMPayload(trimmed, { voiceMode: voiceDraft });
+      sending = true;
+      sendButton.disabled = clearButton.disabled = dom.loginBtn.disabled = dom.registerBtn.disabled = true;
+      const outgoing = pushMessage("user", trimmed);
+      const pending = state.messages.at(-1);
       dom.input.value = "";
-      showTyping();
-      const payload = buildLLMPayload(trimmed, options);
+      resizeInput();
+      const typing = addMessageNode({ role: "lover typing", text: "正在回覆…" });
+      dom.messages.scrollTop = dom.messages.scrollHeight;
+      const lastVoice = voiceDraft;
+      voiceDraft = false;
       try {
         const raw = await callLLM(payload, trimmed);
+        if (!raw?.reply?.trim()) throw new Error("Empty reply");
         const result = normalizeLLMResponse(raw);
-        removeTyping();
         if (state.currentUser && Array.isArray(raw.active_memories)) state.memories = raw.active_memories;
+        typing.remove();
         applyLLMResult(result);
         speakReply(result.reply);
       } catch (error) {
-        removeTyping();
-        const hint = window.location.protocol === "file:"
-          ? "請改用 http://localhost:8787 開啟頁面，不要用 file://。"
-          : "請確認後端服務正在執行。";
-        pushMessage("system", `API 呼叫失敗：${error.message}\n${hint}`);
+        typing.remove();
+        outgoing.remove();
+        const index = state.messages.indexOf(pending);
+        if (index >= 0) state.messages.splice(index, 1);
+        if (!dom.input.value) {
+          dom.input.value = text;
+          voiceDraft = lastVoice;
+          resizeInput();
+          notice("暫時沒收到回覆，草稿還在。請稍後再試。");
+        } else {
+          const failed = pushMessage("system", "暫時沒收到回覆，請稍後再試。\n" + text);
+          failed.tabIndex = 0;
+        }
+        dom.routeStatus.textContent = error.message;
+      } finally {
+        sending = false;
+        sendButton.disabled = clearButton.disabled = dom.loginBtn.disabled = dom.registerBtn.disabled = false;
       }
     }
 
@@ -1452,18 +1242,15 @@
     }
 
     function renderAll(rebuildMessages = true) {
-      document.querySelector("#loverNameTitle").textContent = state.loverName;
       document.querySelector("#loverNameInline").textContent = state.loverName;
-      document.querySelector("#loverPortrait").src = characterConfig[state.characterKey].image;
-      document.querySelector("#loverSubtitle").textContent = characterConfig[state.characterKey].subtitle;
-      document.querySelector("#moodLine").textContent = `模式：${state.llmMode === "mock" ? "Mock" : "API"}，${companionModes[state.companionMode].label}`;
+      document.querySelector("#moodLine").textContent = state.llmMode === "mock" ? "模擬模式" : "AI 回覆可能有誤";
       dom.modeBadge.textContent = state.llmMode.toUpperCase();
-      dom.intimacyBar.style.width = `${state.intimacy}%`;
-      dom.intimacyText.textContent = `${state.intimacy}%`;
       dom.memoryList.innerHTML = state.memories.map(item => `<div class="memory-item">${escapeHtml(item)}</div>`).join("");
       if (rebuildMessages) {
+        const prompt = document.querySelector("#checkinPrompt");
         dom.messages.innerHTML = "";
         state.messages.forEach(addMessageNode);
+        if (prompt) dom.messages.append(prompt);
         dom.messages.scrollTop = dom.messages.scrollHeight;
       }
     }
@@ -1474,9 +1261,9 @@
       dom.devModeBtn.classList.toggle("active", enabled);
     }
 
-    document.querySelector("#sendBtn").addEventListener("click", () => send(dom.input.value));
+    sendButton.addEventListener("click", () => send(dom.input.value));
     dom.input.addEventListener("keydown", event => {
-      if (event.key === "Enter" && !event.shiftKey) {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
         event.preventDefault();
         send(dom.input.value);
       }
@@ -1528,7 +1315,27 @@
       populateVoiceOptions();
       renderVoiceStatus();
     };
-    document.querySelectorAll("[data-prompt]").forEach(button => button.addEventListener("click", () => send(button.dataset.prompt)));
+    dom.input.addEventListener("input", () => {
+      if (!dom.input.value) voiceDraft = false;
+      resizeInput();
+    });
+    dom.messages.addEventListener("click", event => {
+      const starter = event.target.closest("[data-prompt]");
+      if (!starter) return;
+      if (!dom.input.value.trim()) {
+        dom.input.value = starter.dataset.prompt;
+        resizeInput();
+        const end = dom.input.value.indexOf("」");
+        if (end !== -1) dom.input.setSelectionRange(end, end);
+      } else notice("已保留你正在寫的內容。");
+      dom.input.focus();
+    });
+    document.querySelector("#settingsBtn").onclick = () => settings.showModal();
+    document.querySelector("#voiceBtn").onclick = () => document.querySelector("#voiceDialog").showModal();
+    document.querySelectorAll("[data-close]").forEach(btn => btn.onclick = () => btn.closest("dialog").close());
+    dom.passwordInput.addEventListener("keydown", e => {
+      if (e.key === "Enter" && !e.isComposing) dom.loginBtn.click();
+    });
     document.querySelector("#nameInput").addEventListener("input", event => {
       state.loverName = event.target.value.trim() || "Samantha";
       renderAll();
@@ -1542,18 +1349,16 @@
     });
     document.querySelector("#toneSelect").addEventListener("change", event => {
       state.tone = event.target.value;
-      pushMessage("system", `語氣已切換為：${toneConfig[state.tone].label}`);
-      renderAll();
+      renderAll(false);
     });
     dom.companionModeSelect.addEventListener("change", event => {
       state.companionMode = event.target.value;
-      pushMessage("system", `對話模式已切換為：${companionModes[state.companionMode].label}`);
-      renderAll();
+      renderAll(false);
     });
     document.querySelector("#modeSelect").addEventListener("change", event => {
       state.llmMode = event.target.value;
       renderRouteStatus(null);
-      renderAll();
+      renderAll(false);
     });
     document.querySelector("#endpointInput").addEventListener("input", event => {
       state.endpoint = event.target.value.trim() || (window.location.protocol === "file:" ? "http://127.0.0.1:8787/api/cloud-lover/chat" : `${window.location.origin}/api/cloud-lover/chat`);
@@ -1576,11 +1381,16 @@
         }
         return;
       }
-      state.memories.unshift(text);
+      const content = window.prompt("本次記憶，重新整理後會消失", latestUser ? text : "")?.trim();
+      if (!content) return;
+      state.memories.unshift(content.slice(0, 500));
       state.memories = state.memories.slice(0, 6);
-      renderAll();
+      renderAll(false);
     });
     document.querySelector("#clearBtn").addEventListener("click", () => {
+      if (!confirm(state.currentUser ? "只清空目前畫面，帳號紀錄仍會保留。確定嗎？" : "清空後無法復原這次訪客對話。確定嗎？")) return;
+      settings.close();
+      if (!state.currentUser) state.memories = [];
       state.messages = [greetingForCharacter(state.characterKey)];
       syncCurrentMessages();
       renderAll();

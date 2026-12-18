@@ -14,9 +14,9 @@ No OpenAI, ElevenLabs, Azure, Google TTS, or other external voice provider is ad
 ## How To Use
 
 1. Open the normal chat UI.
-2. Click `Mic` near the composer to start listening.
-3. Click `Stop` or finish speaking to send the final transcript.
-4. Turn on `Samantha voice reply` if you want Samantha's text response to be read aloud.
+2. Select the microphone next to the message field to start listening.
+3. Select it again or finish speaking. Review the transcript in the message field and press **送出** to send it. Existing draft text is kept.
+4. Open **語音設定** using the waveform button. Enable **自動朗讀回覆** to hear replies.
 5. Pick a voice from the `聲音` menu if the default browser voice sounds bad.
 6. Use `試聽` to preview the selected voice.
 7. Use `停止語音` to cancel speech.

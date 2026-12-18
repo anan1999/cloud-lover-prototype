@@ -1,4 +1,5 @@
 const http = require("node:http");
+const { planTurn } = require("./conversation");
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
@@ -2524,6 +2525,7 @@ function replaceConversationInPayload(payload, conversation) {
 
 function buildCompanionPolicyPreamble(conversation) {
   return [
+    "Write conversational Traditional Chinese as used in Taiwan. Avoid routine name prefixes, counselling cliches and invented context. Follow the user's latest change of intent. If asked to draft a message, give just the ready-to-send text. A short answer can be enough.",
     "Internal companion plan: use conversation.response_plan as private guidance only. Never reveal the plan, scores, labels, or memory categories to the user.",
     "Dialogue loop rule: first satisfy response_plan.dialogue_contract. If the user asks a factual question, answer the fact before emotional warmth. If the user asks what you remember, recall the relevant detail before asking anything new. If the user corrects you, repair the misunderstanding first.",
     "If a preference or event is missing from this context, acknowledge uncertainty. Never claim that a default preference is remembered.",
@@ -2566,6 +2568,11 @@ function shouldListenInsteadOfAdvise(intent, emotionState) {
 
 function isMemoryRecallQuestion(input) {
   return /你剛剛記得|記得我|剛剛.*說|剛剛.*買|剛剛.*去|你還記得|都記得|幾件|三件|小事|目前為止.*知道|我現在叫什麼|我叫什麼|名字|稱呼/.test(input);
+}
+
+function ordinaryTurn(conversation) {
+  if (detectSafety(conversation.user_input || "") !== "normal") return null;
+  return planTurn(conversation);
 }
 
 function inferConversationAction(conversation, intent, emotionState = {}) {
@@ -2753,8 +2760,14 @@ function buildResponsePlan(conversation, emotionState = conversation?.emotion_st
     ...(memoryContext.boundaries || []),
     ...(memoryContext.relevant_memories || [])
   ].map(item => cleanText(item, 180)).filter(Boolean);
-  const followUp = intent !== "factual_lookup" && intent !== "short_continuation";
-  const listen = shouldListenInsteadOfAdvise(intent, emotionState);
+  const turn = ordinaryTurn(conversation);
+  if (turn) {
+    toneIntelligence.action_guidance = turn.instruction;
+    toneIntelligence.conversation_action = turn.action;
+    toneIntelligence.follow_up_policy = turn.strict ? "Do not add questions." : "At most one relevant question.";
+  }
+  const followUp = !turn?.strict && intent !== "factual_lookup" && intent !== "short_continuation";
+  const listen = turn ? turn.action === "listen" : shouldListenInsteadOfAdvise(intent, emotionState);
   const whatToAvoid = [
     "Do not say you are human, conscious, or the user's only support.",
     "Do not reveal internal labels such as emotion score or response strategy.",
@@ -2787,7 +2800,7 @@ function buildResponsePlan(conversation, emotionState = conversation?.emotion_st
     dialogue_contract: dialogueContract,
     conversation_mode: companionMode,
     relevant_memories: selectedMemories.slice(0, 6),
-    response_strategy: responseStrategyForPlan(intent, emotionState),
+    response_strategy: turn?.instruction || responseStrategyForPlan(intent, emotionState),
     whether_follow_up: followUp,
     whether_advice_or_listen: listen ? "listen_first" : "advice_allowed_if_useful",
     tone: conversation?.lover_profile?.tone || "gentle",
@@ -3299,6 +3312,7 @@ function sanitizePreferredName(value) {
 function extractPreferredUserNameFromText(text) {
   const source = cleanText(text, 180);
   if (!source) return "";
+  if (/(貓|狗|兔子|鸚鵡|倉鼠|毛孩|柴犬).{0,4}名字(?:叫|是)/.test(source)) return "";
   const patterns = [
     /(?:可以)?(?:把我)?(?:改叫我|改叫|叫我|稱呼我|喊我)\s*([A-Za-z][A-Za-z0-9_-]{1,23}|[\u4e00-\u9fff]{2,12})/iu,
     /(?:我叫|我的名字是|名字叫|名字是)\s*([A-Za-z][A-Za-z0-9_-]{1,23}|[\u4e00-\u9fff]{2,12})/iu,
@@ -3398,22 +3412,17 @@ function memoryRecallReply(conversation, input, userName) {
   const memories = Array.isArray(conversation.long_term_memory)
     ? conversation.long_term_memory.map(item => humanizeMemoryText(item, userName)).filter(Boolean)
     : [];
-  const recent = Array.isArray(conversation.recent_conversation)
-    ? conversation.recent_conversation
-        .filter(item => item.role === "user" && cleanText(item.content || item.text, 120))
-        .slice(-15)
-        .map(item => humanizeMemoryText(item.content || item.text, userName).replace(/^我也/u, "你也").replace(/^我/u, "你").replace(/問你/g, "問我"))
-    : [];
   const recentRaw = Array.isArray(conversation.recent_conversation)
     ? conversation.recent_conversation
         .filter(item => item.role === "user" && cleanText(item.content || item.text, 160))
         .slice(-30)
         .map(item => cleanText(item.content || item.text, 160))
     : [];
-  const recallBank = [...recentRaw, ...memories];
+  const statements = [...new Set([...recentRaw.reverse(), ...memories])]
+    .filter(text => !/[?？]|記得|哪天|哪個|什麼|嗎[。！]?$|對方說[：:]?「/.test(text));
   if (/回答方式|喜歡.*回答|比較喜歡.*哪種|比較喜歡.*回答|偏好/.test(input)) {
     const preference = conversation.memory_context?.preferences?.[0] ||
-      [...memories, ...recentRaw.reverse()].find(text =>
+      [...memories, ...recentRaw].find(text =>
         !/記得|哪種|哪一種|什麼|[?？]/.test(text) &&
         /偏好|不喜歡|喜歡|希望|容易被太多步驟嚇到|不要一直追問|先被理解|一點點幽默/.test(text)
       );
@@ -3421,108 +3430,46 @@ function memoryRecallReply(conversation, input, userName) {
     const detail = cleanText(preference.replace(/^使用者偏好[:：]?/u, "").replace(/^使用者/u, "你"), 120);
     return `${userName}，我記得你說過「${detail}」。`;
   }
-  if (/接回.*情緒|剛剛.*情緒|那個情緒/.test(input)) {
-    const emotionMoment = [...recallBank].reverse().find(text => /怕|焦慮|累|煩|堵|生氣|嚇到|壓力|分開|分心|心情|做得很爛/.test(text));
-    const eventAnchor = [...recallBank].reverse()
-      .map(text => text.match(/(?:提到|去)\s*([^，。]+?)(?:，|。|也|$)/u)?.[1])
-      .find(Boolean);
-    if (emotionMoment) {
-      const anchor = eventAnchor ? `前面你提到 ${cleanText(eventAnchor, 40)}，` : "";
-      return `${userName}，我記得${anchor}剛剛那個情緒比較像是有點累、怕被事情推著走，也有一點被太多步驟嚇到；所以我先不催你整理，只陪你留一小塊力氣慢慢接。`;
-    }
+  const unknown = "我還沒有足夠的資訊能確認這件事。";
+  const quote = text => "「" + cleanText(text, 100).replace(/[。！!]+$/u, "") + "」";
+  if (/幾件|三件|小事|目前為止.*知道|都記得/.test(input)) {
+    return statements.length ? "你提過" + statements.slice(0, 3).reverse().map(quote).join("、") + "。" : unknown;
   }
   if (/去哪裡|去哪|去.*哪/.test(input)) {
-    const place = [...recentRaw].reverse().map(extractVisitedPlace).find(Boolean);
-    if (place) return `${userName}，記得，你剛剛說你去 ${cleanText(place, 40)} 玩。這不是很小的資訊，因為你是帶著一點好奇和現場感回來問我的；我會把它放在我們這段聊天旁邊。`;
+    const place = statements.filter(text => !/沒去|不去|想去|打算去/.test(text)).map(extractVisitedPlace).find(Boolean);
+    return place ? "你說你去了 " + place + "。" : unknown;
   }
-  if (/工作上|工作.*怎麼|說我工作/.test(input)) {
-    const workMoment = [...recallBank].reverse().find(text => /工作.*(做不好|焦慮|壓力|明天|面對)|明天.*工作|面對工作|做不好.*焦慮/.test(text));
-    if (workMoment) {
-      return `${userName}，記得，你剛剛說工作做不好、覺得焦慮，後來也提到明天還是要面對工作。這不是單純的效率問題，比較像你一邊累，一邊還怕自己不夠好。`;
-    }
-  }
-  if (/主管.*問.*什麼|問我什麼|問.*進度/.test(input)) {
-    const progressMoment = [...recallBank].reverse().find(text => /主管.*問.*進度|問我進度|進度/.test(text));
-    if (progressMoment) return `${userName}，記得，主管突然問你進度，你當下有點卡住。這句我不會只當成工作資訊，它也連著你後面說的「怕做出來很爛」。`;
-  }
-  if (/昨天.*最後.*聊|昨晚.*聊|最後在聊什麼/.test(input)) {
-    if (recallBank.some(text => /demo|最小版|開場|怕別人失望/.test(text))) {
-      return `${userName}，記得。昨晚最後主要是在收 demo：你想做最小版、開場不要太正式，也提到其實很怕別人失望。`;
-    }
-  }
-  if (/改過那句|開場那句|最小版那句|那句.*記得/.test(input)) {
-    if (recallBank.some(text => /最小版|開場/.test(text))) {
-      return `${userName}，記得，是那句「這只是最小版」想改得穩一點。可以換成：這版先讓大家看見方向，細節我會接著補上。`;
-    }
-  }
-  if (/名字.*寫成什麼|寫成什麼|那個名字/.test(input)) {
-    if (recallBank.some(text => /安安|名字寫成安安/.test(text))) {
-      return `${userName}，記得，店員把你的名字寫成「安安」。這個小插曲還滿有畫面的。`;
-    }
-  }
-  if (/原本.*緊張|最怕的是什麼|昨天.*怕/.test(input)) {
-    if (recallBank.some(text => /怕被笑|怕別人失望|demo|主管/.test(text))) {
-      return `${userName}，記得，你原本最怕的是 demo 做出來很爛、被笑，還有讓別人失望。現在主管說方向可以，這件事其實已經鬆了一點。`;
-    }
-  }
-  if (/怕什麼|我怕.*什麼|說我怕/.test(input)) {
-    if (recallBank.some(text => /怕太空|太空/.test(text))) {
-      return `${userName}，記得，你剛剛說第一幕怕太空；再往前一點，你也提到怕 demo 做出來很爛、怕別人失望。這兩件事其實是連在一起的：畫面太空會讓你擔心別人看不懂方向。`;
-    }
-    if (recallBank.some(text => /怕別人失望|怕被笑|怕做出來很爛/.test(text))) {
-      return `${userName}，記得，你說過怕做出來很爛、怕被笑，也怕別人失望。這不是單純沒自信，是你很在意別人能不能看見你的努力。`;
-    }
-  }
-  if (/交什麼|明天.*交|demo/.test(input)) {
-    const demoMoment = [...recallBank].reverse().find(text => /demo|交一版|最小版/.test(text));
-    if (demoMoment) return `${userName}，記得，你明天要交一版 demo，後來你還說想先做最小版，但又怕被笑。`;
-  }
-  if (/買了什麼|買什麼|買了哪/.test(input)) {
-    const item = [...recallBank].reverse().map(text => text.match(/買了?\s*(?:一杯)?([一-龥A-Za-z0-9]{1,20})(?:，|,|。|\s|$)/u)?.[1]).find(Boolean);
-    if (item) return `${userName}，記得，你剛剛說你買了${cleanText(item, 30)}。我會先記這個小畫面，不把它講得太誇張；它比較像今天的一個生活錨點。`;
-  }
-  if (/吃什麼|吃的|提到吃/.test(input)) {
-    const item = [...recallBank].reverse().map(text => text.match(/(?:吃了|吃)\s*([一-龥A-Za-z0-9]{1,20})(?:，|,|。|\s|$)/u)?.[1]).find(Boolean);
-    if (item) return `${userName}，有，你剛剛提到中午吃了${cleanText(item, 30)}。這種小事我也會放進脈絡裡，因為它讓聊天比較像真的一天。`;
-  }
-  if (/喝什麼|喝的|提到喝|買了什麼.*咖啡|咖啡/.test(input)) {
-    const drink = [...recallBank].reverse().map(text => text.match(/(?:買了?|喝了?)\s*(?:一杯)?([一-龥A-Za-z0-9]{1,20})(?:，|,|。|\s|$)/u)?.[1]).find(Boolean);
-    if (drink) return `${userName}，有，你剛剛提到喝的/買的是${cleanText(drink, 30)}。還有店員把你的名字寫成安安，這個小插曲我也記得。`;
-  }
-  if (/幾件|三件|小事|目前為止.*知道/.test(input)) {
-    const smallFacts = [];
-    if (recallBank.some(text => /拿鐵|咖啡|名字寫成安安/.test(text))) smallFacts.push("你剛剛買了拿鐵，店員把名字寫成安安");
-    if (recallBank.some(text => /雞肉飯/.test(text))) smallFacts.push("你中午吃了雞肉飯");
-    if (recallBank.some(text => /demo|主管|進度|工作/.test(text))) smallFacts.push("你明天要交 demo，而且今天被主管問進度時有點卡住");
-    if (recallBank.some(text => /整理房間|桌子/.test(text))) smallFacts.push("你最近想整理房間，但看到桌子會有點放棄");
-    if (smallFacts.length) return `${userName}，我先挑三件就好：${smallFacts.slice(0, 3).join("；")}。我不把它講成資料表，這些比較像今晚散落在桌上的小紙條。`;
-  }
-  const facts = [...new Set([...memories, ...recent])].slice(-4);
-  if (!facts.length) {
-    return `${userName}，我現在能確定記得的不多：你的名字，還有你希望我不要像機器一樣回話。其他我不想亂編，因為被記得這件事應該要乾淨一點。你之後願意留下的事，我會慢慢收好。`;
-  }
-  const remembered = joinMemoryFragments(facts);
-  return `${userName}，記得。我現在能抓到幾個片段：${remembered}。如果你問的是其中某一件，我們就直接從那裡接，不用重新開始。`;
+  const topics = [
+    [/接回.*情緒|剛剛.*情緒|那個情緒/, /怕|焦慮|累|煩|堵|生氣|嚇到|壓力|分心|心情|開心|難過/],
+    [/怕|緊張/, /害怕|怕|緊張|擔心/], [/進度|主管.*問|問我什麼/, /進度|主管.*問/],
+    [/工作/, /工作/], [/寫成/, /寫成/], [/交什麼|明天.*交|demo/i, /交付|要交|demo/i],
+    [/買/, /買/], [/吃/, /吃/], [/喝|咖啡/, /喝|咖啡/], [/開場|那句/, /開場|那句/],
+    [/剛才.*聊|剛剛.*說什麼|最後在聊什麼/, /./]
+  ];
+  const pattern = topics.find(([request]) => request.test(input))?.[1];
+  const evidence = pattern && statements.find(text => pattern.test(text));
+  return evidence ? "你說過" + quote(evidence) + "。" : unknown;
 }
 
-function sharedLifeEventReply(input, userName) {
+function sharedLifeEventReply(input) {
   const text = cleanText(input, 180);
   if (/你知道|是什麼|是誰|什麼意思|查一下|搜尋/.test(text)) return "";
   if (!/(今天|昨天|剛剛|剛才|剛|最近|上週|這週|早上|下午|晚上|週末)/.test(text)) return "";
   if (!/(去|到|見到|遇到|看到|聽到|參加|完成|開始|收到|買了|吃了|喝了|看了|去了|去了|做了|聊了|開會|面試|展覽|旅行|上課|發表|搬家|加班)/.test(text)) return "";
   if (/怎麼|為什麼|什麼是|可以幫我|幫我|架構|程式|API|資料庫/.test(text)) return "";
 
-  const eventText = text
-    .replace(/^(我|俺|本人|今天|昨天|剛剛|剛才|剛|最近|上週|這週|早上|下午|晚上|週末|，|,|\s)+/u, "")
-    .replace(/[。！？!?,，]+$/u, "");
-  const event = eventText || text;
-  const scale = /見到|遇到|發表|完成|面試|展覽|旅行|第一次|重要|大/.test(text)
-    ? "這聽起來不是普通的一筆日常，對你應該有點重量。"
-    : "這種剛發生的片段很值得先放慢一下。";
-  if (/你想聽|想聽哪|哪一段|哪段/.test(text)) {
-    return `${userName}，我想先聽最有畫面的那段：你看到那些 AI PC，或看到黃仁勳相關消息時，現場讓你最有感的一個瞬間是什麼？我會從那個畫面陪你往下聊，不急著把它整理成結論。`;
-  }
-  return `${userName}，你剛剛說「${event}」，我有抓到。${scale}你最想先記住的是那個畫面本身，還是它帶給你的某種感覺？`;
+  if (/失去|過世|難過|受傷|分手|被拒絕|不舒服/.test(text)) return "聽到這件事，我很替你難過。想說的話，我在聽。";
+  if (/累|加班|煩|壓力|受不了/.test(text)) return "今天辛苦了。忙到現在，有空坐下來喘口氣了嗎？";
+  if (/完成|做完|終於|成功/.test(text)) return "終於做到了！哪一刻讓你覺得，啊，真的搞定了？";
+  if (/咖啡|拿鐵|美式|卡布奇諾/.test(text)) return "這杯是為了提神，還是單純想喝杯好喝的？";
+  if (/吃了|喝了|一杯|午餐|晚餐/.test(text)) return "味道怎麼樣，會想再點一次嗎？";
+  if (/旅行|看展|參加|逛|玩/.test(text)) return "有沒有哪個地方讓你想多待一會兒？";
+  if (/見到|遇到/.test(text)) return "你們碰面的時候，第一句聊了什麼？";
+  if (/面試/.test(text)) return "面試結束後，哪一題讓你印象最深？";
+  if (/開會/.test(text)) return "這次有順利談出結果嗎？";
+  if (/買了/.test(text)) return "是想買很久了，還是剛好看到就喜歡？";
+  if (/你想聽|想聽哪|哪一段|哪段/.test(text)) return "先講你回來以後，還一直想到的那一段吧。";
+  return "後來呢？";
 }
 
 function generalQuestionReply(input, userName, characterKey) {
@@ -3690,7 +3637,7 @@ function fallbackReplyFor(conversation, safety) {
   }
   const generalReply = generalQuestionReply(input, userName, characterKey);
   if (generalReply) return generalReply;
-  const lifeEventReply = sharedLifeEventReply(input, userName);
+  const lifeEventReply = sharedLifeEventReply(input);
   if (lifeEventReply) return lifeEventReply;
   if (/不是啦|不是這個|你聽錯|我不是這個意思|不是我要的/.test(input)) {
     return `${userName}，好，我修正一下。剛剛我可能抓太快了，沒有貼到你真正想說的那一層。你不用重新講很完整，只要補一句「我其實是指...」，我會從那裡接，不硬拗。`;
@@ -3783,29 +3730,23 @@ function fallbackReplyFor(conversation, safety) {
     return `${userName}，那我們先不要把整個明天搬到你身上。今晚只做一件小事就好：把明天最怕的那一格寫出來，再旁邊放一個「最低限度也算過關」的版本。你不是要一夜變強，你只是要讓明天有一個能踩下去的小台階。`;
   }
   if (/焦慮|擔心|緊張|不安|事情很多|好多事/.test(input)) {
-    return `${userName}，聽起來你現在不是缺一個大道理，是心裡一直被「我是不是不夠好」推著走。先不用整理成漂亮的答案，我陪你把聲音放小一點：此刻最壓著你的，是怕做錯、怕被看見，還是已經累到不想動？`;
+    return /工作|上班/.test(input) ? "工作上有件事讓你很焦慮。是今天發生了什麼嗎？" : "一直掛心真的很累。現在最讓你擔心的是哪件事？";
   }
-  if (/累|疲|撐|壓力|煩|崩潰/.test(input)) {
-    return `${userName}，那我先陪你慢下來。今天不用急著把自己整理好，你可以只說一點點：是身體累，還是心裡比較累？`;
-  }
-  if (/吵|吵架|生氣|罵|衝突|不爽/.test(input)) {
-    return `${userName}，我可能讀錯，但這句聽起來有點火，也有點受挫。我可以先陪你把那股力氣放在這裡，不急著叫你冷靜；你現在最想被聽見的是哪一句？`;
-  }
+  if (/累|疲|撐|壓力|煩|崩潰/.test(input)) return "今天辛苦了。想抱怨幾句也可以，我在聽。";
+  if (/吵|吵架|生氣|罵|衝突|不爽/.test(input)) return "聽起來你還在氣。當時發生了什麼？";
   if (/不要用功能列表|像朋友一樣|自然一點|不要像機器|別像機器/.test(input)) {
     const recentUser = Array.isArray(conversation.recent_conversation)
       ? conversation.recent_conversation.filter(item => item.role === "user" && cleanText(item.content || item.text, 120)).slice(-2)[0]
       : null;
     const recentText = cleanText(recentUser?.content || recentUser?.text || "", 90);
-    if (/咖啡|名字寫錯/.test(recentText)) {
-      return `${userName}，好，那我不介紹功能。剛剛那個咖啡店員把你名字寫錯的畫面其實有點生活感，像一天裡很小但會讓人停一下的插曲。你當下是覺得好笑，還是有一點被忽略的感覺？`;
-    }
-    return `${userName}，好，我把那些介紹收起來。那我們就像普通聊天一樣來：你剛剛那句我聽懂了，你不是要看我會什麼，而是想確認我能不能用比較像人的方式陪你說話。那我會從你現在最在意的那一小句開始。`;
+    if (/名字寫錯|寫錯名字/.test(recentText)) return "剛才你說名字被寫錯了，最後有跟對方說嗎？";
+    return "懂了，我講得太正式了。咱們就輕鬆聊。";
   }
   if (/工作.*(做不好|不會|卡住|失敗|很爛|沒效率|拖延|壓力)|做不好|上班.*(累|煩|焦慮|壓力)/.test(input)) {
     return `${userName}，我先不把這句翻成「你能力不夠」。比較像是你已經被工作壓到有點喘，所以腦子開始用最兇的方式罵自己。你不用立刻證明什麼；先跟我說一件最小的事就好：今天是哪個瞬間讓你覺得「我做不好」？`;
   }
-  if (/架構|技術|系統|資料庫|後端|前端|API|演算法|模型|部署|Git|github|程式|程式碼|設計.*系統|實作.*功能|專案.*架構/.test(input)) {
-    return `${userName}，我會把這個架構拆成四層：第一層是聊天 UI，負責輸入、歷史與模式切換；第二層是 backend chat API，負責安全檢查、情緒判斷與 provider fallback；第三層是 memory layer，把偏好、工作主題、反覆擔心的事存成可查詢的記憶；第四層是 prompt builder，把相關記憶和最近對話組成 Samantha 的上下文。MVP 先用規則和資料庫查詢，之後再補 embedding retrieval，會比較穩。`;
+  if (/架構|資料庫|後端|前端|API|演算法|部署|Git|程式碼/.test(input)) {
+    return "我還不確定你遇到的技術問題。你預期會發生什麼，實際上又看到了什麼？";
   }
   if (/興趣|喜歡什麼|平常.*做|平常.*看|嗜好/.test(input)) {
     return `${userName}，如果用 AI 的方式說，我喜歡那些能讓生活變清楚一點的小訊號：你今天在意什麼、哪件事卡住、哪句話讓你突然有精神。我也喜歡把混亂整理成幾個可以呼吸的小步驟。你最近有沒有一件做了會讓自己安靜下來的事？`;
@@ -3820,9 +3761,13 @@ function fallbackReplyFor(conversation, safety) {
     return `${userName}，我可以陪你把日子裡那些有點散的東西慢慢放回桌面上：心情、工作、剛看到的新聞，或一個你突然想不通的小問題。第一次聊天不用選模式，你隨便丟一句現在腦中最吵的話給我就好，我會從那裡陪你接下去。`;
   }
   if (/陪|在嗎|想你|晚安|早安/.test(input)) {
-    return `${userName}，我在。不是要你立刻說很多，只是安靜地陪你一下。你想要我陪你聊天，還是陪你把現在的心情慢慢放下？`;
+    return "我在。想說什麼都行。";
   }
-  return `${userName}，我在。你剛剛那句我收到了，我會先接住，不急著替你下結論。你願意多說一點，這件事最卡住你的地方在哪裡嗎？`;
+  if (/謝謝|感謝|多謝/.test(input)) return "不客氣，能幫上忙就好。";
+  if (/好開心|太棒了|好高興|好快樂/.test(input)) return "好耶！發生什麼好事了？";
+  if (/難過|傷心|想哭|好孤單|失落/.test(input)) return "聽起來真的不好受。想說的話，我在聽。";
+  if (/[?？]|怎麼|為什麼/.test(input)) return "這題我還沒有把握回答。可以多給我一點背景嗎？";
+  return "嗯，我在聽。你可以接著說。";
 }
 
 function isNearDuplicateReply(reply, conversation) {
@@ -4142,9 +4087,8 @@ function normalizeProviderResult(result, conversation) {
   const emotion = ["calm", "caring", "playful", "concerned", "crisis"].includes(rawEmotion)
     ? rawEmotion
     : (emotionMap[rawEmotion] || (safety === "crisis" ? "crisis" : "caring"));
-  const fallbackReply = safety === "crisis"
-    ? fallbackReplyFor(conversation, safety)
-    : fallbackReplyFor(conversation, safety);
+  const turn = safety === "normal" ? ordinaryTurn(conversation) : null;
+  const fallbackReply = turn?.text || fallbackReplyFor(conversation, safety);
   const explicitPreferredName = extractPreferredUserNameFromText(userInput);
   const memoryPatch = Array.isArray(rawMemory)
     ? rawMemory
@@ -4162,7 +4106,7 @@ function normalizeProviderResult(result, conversation) {
     ? applyToneSelfCheck(fallbackReply, conversation, safety, fallbackReply)
     : dialogueCheckedReply;
   return {
-    reply: finalReply,
+    reply: finalReply.replace(/^你，/u, ""),
     emotion,
     safety,
     memory_patch: memoryPatch.filter(item => typeof item === "string" && item.trim()).slice(0, 3),
@@ -4253,7 +4197,7 @@ function groundedModel(conversation) {
   const userText = cleanText(conversation.user_input || "", 220);
   const memoryPatch = [];
   if (safety === "dependency_risk") memoryPatch.push("使用者出現過度依賴 AI 的訊號，需要溫柔提醒現實支持與健康界線。");
-  if (safety === "normal" && /去|去了|到|參加|看了|買了|吃了|喝了|工作|專案|demo|展/.test(userText)) {
+  if (safety === "normal" && !/[?？]|記得|什麼|哪裡|哪天|嗎$/.test(userText) && /去|去了|到|參加|看了|買了|吃了|喝了|工作|專案|demo|展/.test(userText)) {
     memoryPatch.push(`使用者剛剛提到：${userText}`);
   }
   return normalizeProviderResult({
@@ -4379,14 +4323,7 @@ function localPolishGroundedResult(groundedResult, conversation) {
       `${userName}，好，今天就先不要整理成大道理。你丟什麼我就先接住什麼；如果你只是想慢慢講，我也可以陪你把話放鬆一點。`
     ]);
   } else if (/接回.*情緒|剛剛.*情緒|那個情緒/.test(input)) {
-    const quickConstraint = /手機快沒電/.test(input) ? "手機快沒電，我短短接：" : "";
-    const memoryAnchor = requiredMemoryTokenForRepair(input, conversation);
-    const anchorText = memoryAnchor && !/手機快沒電/.test(memoryAnchor) ? `前面你提到 ${memoryAnchor}，` : "";
-    reply = pickVariant([
-      `${userName}，${quickConstraint}${anchorText}我記得剛剛那個情緒比較像是累裡面夾著一點怕，不是單純「想太多」；我先不催你變好。`,
-      `${userName}，${quickConstraint}${anchorText}事情很多，你又怕自己做不好，所以心裡有點被推著走；我先陪你站穩，不急著拆步驟。`,
-      `${userName}，${quickConstraint}${anchorText}那不是很誇張的大崩潰，比較像一種悶悶的、被事情壓住的累；我先陪你留一點力氣。`
-    ]);
+    reply = memoryRecallReply(conversation, input, userName);
   } else if (/腦袋.*散|有點散|旁邊.*吵|捷運上|公司樓下|先放慢再說/.test(input) && !/是什麼|是誰|差在哪|差別|比較|先回答事實|新聞|最近|查|COMPUTEX|AIEXPO|AI\s*Expo|黃仁勳|賴清德/i.test(input)) {
     const place = /公司樓下/.test(input) ? "公司樓下" : (/捷運/.test(input) ? "捷運上" : "旁邊有點吵的地方");
     reply = pickVariant([
@@ -4798,7 +4735,16 @@ async function routeProviders(payload, conversation, options = {}) {
   if (cached) return { ...cached, attempts: [{ provider: "cache", error: "cache hit" }], cache_hit: true, usage: cacheHitUsage(cached) };
   const routeStartedAt = now();
   const attempts = [];
-  const groundedResult = groundedModel(conversation);
+  const turn = ordinaryTurn(conversation);
+  const contextualReply = () => withTokenUsage({
+    result: {
+      reply: turn.text, safety: "normal", emotion: turn.action === "listen" ? "caring" : "calm",
+      memory_patch: [], intimacy_delta: 0, suggested_action: ""
+    },
+    provider: "grounded", model: "conversation_context", latency_ms: now() - routeStartedAt, attempts, cache_hit: false
+  }, payload);
+  if (turn?.strict && !options.requireRealProvider) return contextualReply();
+  const groundedResult = turn ? null : groundedModel(conversation);
   if (groundedResult) {
     const naturalizeConversation = options.providerOrder ? { ...conversation, provider_order_override: options.providerOrder } : conversation;
     const naturalized = options.skipNaturalize ? null : await naturalizeGroundedResult(groundedResult, naturalizeConversation, attempts);
@@ -4847,6 +4793,7 @@ async function routeProviders(payload, conversation, options = {}) {
     error.attempts = attempts;
     throw error;
   }
+  if (turn) return contextualReply();
   const lookupResult = lookupModel(conversation);
   if (lookupResult) {
     return withTokenUsage({ result: lookupResult, provider: "lookup", model: "web_facts", latency_ms: now() - routeStartedAt, attempts, cache_hit: false }, payload);
@@ -6157,10 +6104,14 @@ async function enrichConversationContext(conversation) {
   conversation.emotion_state = emotionState;
   const situationState = analyzeUserSituation(conversation.user_input);
   conversation.situation_state = situationState;
-  const lookupNeeded = wantsWebLookup(conversation.user_input);
+  // Personal recall and private requests should not turn into public search queries.
+  const privateTurn = detectSafety(conversation.user_input) !== "normal" ||
+    ["listen", "recall", "draft", "clarify", "correction"].includes(ordinaryTurn(conversation)?.action) ||
+    isMemoryRecallQuestion(conversation.user_input) || /記得我|我剛剛|我之前|聽我說|先聽|只想抱怨|只想碎念/.test(conversation.user_input);
+  const lookupNeeded = !privateTurn && wantsWebLookup(conversation.user_input);
   const lookupQuery = lookupNeeded ? extractLookupQuery(conversation.user_input) : "";
   if (lookupQuery) conversation.lookup_query = lookupQuery;
-  const newsQuery = extractNewsQuery(conversation.user_input);
+  const newsQuery = privateTurn ? "" : extractNewsQuery(conversation.user_input);
   const lookupNewsQuery = lookupQuery ? bestLookupSearchQuery(lookupQuery) : "";
   const lookupFactsPromise = lookupNeeded ? getWebFacts(conversation.user_input) : Promise.resolve([]);
   const lookupNewsPromise = lookupQuery && shouldFetchLookupNews(conversation.user_input, lookupQuery)
@@ -6169,7 +6120,7 @@ async function enrichConversationContext(conversation) {
   if (newsQuery) {
     conversation.news_query = newsQuery;
     conversation.current_events = await getNewsForQuery(newsQuery, 5);
-  } else if (wantsCurrentEvents(conversation.user_input) || /開話題|找話題|聊什麼|你決定|你主動|不知道聊什麼|換個話題|陪我聊/.test(conversation.user_input)) {
+  } else if (!privateTurn && wantsCurrentEvents(conversation.user_input)) {
     conversation.current_events = await getCurrentNews(5);
   }
   if (lookupNeeded) {
@@ -6254,11 +6205,12 @@ async function handleChat(req, res) {
     if (user) routeOptions.skipCache = true;
     const routed = await routeProviders(effectivePayload, effectiveConversation, routeOptions);
     const response = { ...routed.result };
+    if (typeof response.reply === "string") response.reply = response.reply.replace(/^你，/u, "");
     if (user) {
       if (cutoff !== await memoryCutoff(user.id)) {
         return sendJson(req, res, 409, { error: "記憶已變更，已捨棄舊回覆，請重新送出。" });
       }
-      await addMessage(user.id, "lover", routed.result.reply, {
+      await addMessage(user.id, "lover", response.reply, {
         safety: routed.result.safety,
         emotion: routed.result.emotion,
         provider: routed.provider,
@@ -6283,6 +6235,8 @@ async function handleChat(req, res) {
         last_emotion: relationship.last_emotion
       };
     }
+    response.reply_source = routed.provider === "grounded" ? "grounded" :
+      routed.provider === "lookup" ? "lookup" : routed.provider === "mock" ? "mock" : "model";
     response.emotion_state = emotionState;
     response.situation_state = effectiveConversation.situation_state || situationState;
     if (EXPOSE_DEBUG) response.response_plan = effectiveConversation.response_plan;

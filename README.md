@@ -12,6 +12,16 @@ Gemini -> Codex
 
 Mock is disabled for production quality. If Gemini and Codex both fail or time out, Samantha uses a non-mock grounded fallback for safe, memory-aware, or factual scaffolding instead of pretending that an LLM succeeded.
 
+## Chat experience (v0.3.0)
+
+Start in guest mode or open **帳號與設定** to sign in. Guest conversations disappear when you reload or sign in. A starter fills an editable draft and leaves existing text alone. Press Enter to send or Shift+Enter to add a line. Choosing a Chinese IME candidate does not submit the message. The waveform opens speech preferences. The microphone adds a transcript to the draft for review.
+
+Try saying “週四要交報表和簡報，只來得及做一個。先聽我說。” Then ask “幫我寫一句問主管哪個優先。” and “再短一點。” Use **複製** to copy the reply. **清空目前畫面** clears the visible chat. It does not erase saved account history.
+
+The server uses `conversation.js` for common short exchanges, schedule corrections and bounded recall. Some replies come directly from rules. Open-ended requests can still use the configured provider and fall back to rules. New replies display their route. Saved history can omit this label. Everyday language is ambiguous, so confirm important dates and drafts. Mentioning a date in chat never schedules a check-in.
+
+Run `npm run test:dialogue` for 12 isolated, multi-turn scenarios. The suite creates temporary accounts, prevents external fetches and checks individual replies. These tests measure the rules path only. They do not measure live model quality or user satisfaction.
+
 ## One-time check-ins (v0.2.0)
 
 Sign in and choose **約定關心** in chat. Enter a topic and a future time in Taiwan (UTC+8), then select **同意到時問我**. The next time you open or return to a visible chat tab after that time, one due appointment can appear. Only one tab can claim each appointment. There are no background notifications or scheduled model calls.
